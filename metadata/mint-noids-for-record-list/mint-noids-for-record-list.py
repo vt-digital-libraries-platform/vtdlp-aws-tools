@@ -34,7 +34,7 @@ def get_records_for_minting():
 
 types = ["Archive", "Collection"]
 for type in types:
-    recordTable = dyndb.Table(f"{type}-77eik3yv7rbdbjhjemas6h7dmi-vtdlppprd")
+    recordTable = dyndb.Table(f"{type}-<amplify-backend-id>-vtdlppprd")
     category = "item" if type == "Archive" else "collection"
     long_url = f"https://{site}-pprd.<amplify-app-id>.amplifyapp.com/{type.lower()}/"
     records = get_records_for_minting()
