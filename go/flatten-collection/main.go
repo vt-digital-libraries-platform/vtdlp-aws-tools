@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -20,9 +22,13 @@ type Config struct {
 	// CollectionIdentifier is substituted for {collection_identifier} in
 	// RootPath. It can be overridden with the -collection_identifier flag.
 	CollectionIdentifier string `yaml:"collection_identifier"`
-	// RootPath is the backup's root directory, the one holding the
-	// <identifier>/ directories (before flatten) or the files (after).
+	// RootPath is the backup's root, the one holding the <identifier>/
+	// directories (before flatten) or the files (after). Either a local
+	// directory or an s3://bucket/prefix URL.
 	RootPath string `yaml:"root_path"`
+	// Region is the AWS region used when RootPath is an s3:// URL. When
+	// empty, the region comes from the AWS environment/profile.
+	Region string `yaml:"region"`
 	// Subdir is the directory inside each <identifier>/ that holds the files.
 	Subdir string `yaml:"subdir"`
 	// Extensions lists the file extensions (case-insensitive) that are moved.
@@ -84,11 +90,24 @@ func (c *Config) resolveRoot() (string, error) {
 	if strings.Contains(c.RootPath, "{collection_identifier}") && c.CollectionIdentifier == "" {
 		return "", errors.New("collection_identifier is required (config or -collection_identifier)")
 	}
-	return expandHome(strings.ReplaceAll(c.RootPath, "{collection_identifier}", c.CollectionIdentifier)), nil
+	root := strings.ReplaceAll(c.RootPath, "{collection_identifier}", c.CollectionIdentifier)
+	if isS3URL(root) {
+		return root, nil
+	}
+	return expandHome(root), nil
+}
+
+// openStore returns the Store for root: S3 for an s3:// URL, otherwise the
+// local filesystem.
+func openStore(ctx context.Context, cfg *Config, root string) (Store, error) {
+	if isS3URL(root) {
+		return openS3Store(ctx, cfg.Region, root)
+	}
+	return localStore{root: root}, nil
 }
 
 func (c *Config) matchesExt(name string) bool {
-	ext := filepath.Ext(name)
+	ext := path.Ext(name)
 	for _, e := range c.Extensions {
 		if strings.EqualFold(ext, e) {
 			return true
@@ -97,9 +116,9 @@ func (c *Config) matchesExt(name string) bool {
 	return false
 }
 
-func readManifest(path string) (Manifest, error) {
+func readManifest(st Store, name string) (Manifest, error) {
 	m := Manifest{}
-	data, err := os.ReadFile(path)
+	data, err := st.ReadFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return m, nil
 	}
@@ -107,15 +126,15 @@ func readManifest(path string) (Manifest, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return m, nil
 }
 
-// writeManifest writes m to path, or removes path when m is empty.
-func writeManifest(path string, m Manifest) error {
+// writeManifest writes m to name, or removes name when m is empty.
+func writeManifest(st Store, name string, m Manifest) error {
 	if len(m) == 0 {
-		err := os.Remove(path)
+		err := st.Remove(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -125,10 +144,11 @@ func writeManifest(path string, m Manifest) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	return st.WriteFile(name, append(data, '\n'))
 }
 
-// Move is one file relocation, with paths relative to the root.
+// Move is one file relocation, with slash-separated paths relative to the
+// root.
 type Move struct {
 	From string
 	To   string
@@ -158,25 +178,24 @@ func (c *claims) claim(p string) bool {
 	return true
 }
 
-// moveFile renames root/from to root/to without overwriting. When dryRun is
-// set, it only checks that the move would succeed.
-func moveFile(root string, mv Move, cl *claims, dryRun bool) error {
-	dst := filepath.Join(root, mv.To)
-	if !cl.claim(dst) {
+// moveFile moves mv.From to mv.To without overwriting. When dryRun is set,
+// it only checks that the move would succeed.
+func moveFile(st Store, mv Move, cl *claims, dryRun bool) error {
+	if !cl.claim(mv.To) {
 		return fmt.Errorf("%s: destination %s claimed by another file", mv.From, mv.To)
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		return fmt.Errorf("%s: destination %s already exists", mv.From, mv.To)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if ok, err := st.Exists(mv.To); err != nil {
 		return err
+	} else if ok {
+		return fmt.Errorf("%s: destination %s already exists", mv.From, mv.To)
 	}
 	if dryRun {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+	if err := st.Move(mv.From, mv.To); err != nil {
+		return fmt.Errorf("%s: %w", mv.From, err)
 	}
-	return os.Rename(filepath.Join(root, mv.From), dst)
+	return nil
 }
 
 // collector gathers results from the worker goroutines.
@@ -236,17 +255,16 @@ func runPool[T any](concurrency int, items []T, work func(T)) {
 	wg.Wait()
 }
 
-// Flatten moves root/<identifier>/<subdir>/<file> to root/<file> for every
-// matching file, then removes <subdir> and <identifier> if they are left
-// empty. Top-level directories without a <subdir> are left alone. Each
-// moved file is added to the manifest.
-func Flatten(cfg *Config, root string, dryRun bool) (Result, error) {
-	entries, err := os.ReadDir(root)
+// Flatten moves <identifier>/<subdir>/<file> to <file> for every matching
+// file, then removes <subdir> and <identifier> if they are left empty.
+// Top-level directories without a <subdir> are left alone. Each moved file
+// is added to the manifest.
+func Flatten(cfg *Config, st Store, dryRun bool) (Result, error) {
+	entries, err := st.ReadDir("")
 	if err != nil {
 		return Result{}, err
 	}
-	manifestPath := filepath.Join(root, cfg.ManifestFile)
-	manifest, err := readManifest(manifestPath)
+	manifest, err := readManifest(st, cfg.ManifestFile)
 	if err != nil {
 		return Result{}, err
 	}
@@ -254,32 +272,32 @@ func Flatten(cfg *Config, root string, dryRun bool) (Result, error) {
 	var col collector
 	var dirs []string
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.Dir {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(root, e.Name(), cfg.Subdir)); err != nil || !fi.IsDir() {
-			col.skip("%s/: no %s/ directory", e.Name(), cfg.Subdir)
+		if ok, err := st.IsDir(path.Join(e.Name, cfg.Subdir)); err != nil || !ok {
+			col.skip("%s/: no %s/ directory", e.Name, cfg.Subdir)
 			continue
 		}
-		dirs = append(dirs, e.Name())
+		dirs = append(dirs, e.Name)
 	}
 
 	cl := &claims{seen: map[string]bool{}}
 	runPool(cfg.Concurrency, dirs, func(id string) {
-		sub := filepath.Join(id, cfg.Subdir)
-		files, err := os.ReadDir(filepath.Join(root, sub))
+		sub := path.Join(id, cfg.Subdir)
+		files, err := st.ReadDir(sub)
 		if err != nil {
 			col.fail(err)
 			return
 		}
 		for _, f := range files {
-			rel := filepath.Join(sub, f.Name())
-			if !f.Type().IsRegular() || !cfg.matchesExt(f.Name()) {
+			rel := path.Join(sub, f.Name)
+			if !f.Regular || !cfg.matchesExt(f.Name) {
 				col.skip("%s: not a matching file", rel)
 				continue
 			}
-			mv := Move{From: rel, To: f.Name()}
-			if err := moveFile(root, mv, cl, dryRun); err != nil {
+			mv := Move{From: rel, To: f.Name}
+			if err := moveFile(st, mv, cl, dryRun); err != nil {
 				col.fail(err)
 				continue
 			}
@@ -289,7 +307,7 @@ func Flatten(cfg *Config, root string, dryRun bool) (Result, error) {
 			return
 		}
 		for _, d := range []string{sub, id} {
-			if err := os.Remove(filepath.Join(root, d)); err != nil {
+			if err := st.RemoveDir(d); err != nil {
 				col.skip("%s/: not removed, not empty", d)
 				return
 			}
@@ -302,18 +320,18 @@ func Flatten(cfg *Config, root string, dryRun bool) (Result, error) {
 		for _, mv := range res.Moved {
 			manifest[mv.To] = mv.From
 		}
-		if err := writeManifest(manifestPath, manifest); err != nil {
+		if err := writeManifest(st, cfg.ManifestFile, manifest); err != nil {
 			return res, fmt.Errorf("write manifest: %w", err)
 		}
 	}
 	return res, nil
 }
 
-// Expand is the reverse of Flatten: it moves each matching file in root back
-// to the location recorded in the manifest or, for files not in the
-// manifest, to root/<identifier>/<subdir>/<file> with <identifier> derived
-// from cfg.IdentifierPattern.
-func Expand(cfg *Config, root string, dryRun bool) (Result, error) {
+// Expand is the reverse of Flatten: it moves each matching file in the root
+// back to the location recorded in the manifest or, for files not in the
+// manifest, to <identifier>/<subdir>/<file> with <identifier> derived from
+// cfg.IdentifierPattern.
+func Expand(cfg *Config, st Store, dryRun bool) (Result, error) {
 	var pattern *regexp.Regexp
 	if cfg.IdentifierPattern != "" {
 		var err error
@@ -325,12 +343,11 @@ func Expand(cfg *Config, root string, dryRun bool) (Result, error) {
 		}
 	}
 
-	entries, err := os.ReadDir(root)
+	entries, err := st.ReadDir("")
 	if err != nil {
 		return Result{}, err
 	}
-	manifestPath := filepath.Join(root, cfg.ManifestFile)
-	manifest, err := readManifest(manifestPath)
+	manifest, err := readManifest(st, cfg.ManifestFile)
 	if err != nil {
 		return Result{}, err
 	}
@@ -338,15 +355,15 @@ func Expand(cfg *Config, root string, dryRun bool) (Result, error) {
 	var col collector
 	var moves []Move
 	for _, e := range entries {
-		name := e.Name()
-		if !e.Type().IsRegular() || !cfg.matchesExt(name) {
+		name := e.Name
+		if !e.Regular || !cfg.matchesExt(name) {
 			continue
 		}
 		if to, ok := manifest[name]; ok {
-			moves = append(moves, Move{From: name, To: to})
+			moves = append(moves, Move{From: name, To: filepath.ToSlash(to)})
 			continue
 		}
-		id := strings.TrimSuffix(name, filepath.Ext(name))
+		id := strings.TrimSuffix(name, path.Ext(name))
 		if pattern != nil {
 			m := pattern.FindStringSubmatch(id)
 			if m == nil || m[1] == "" {
@@ -355,12 +372,12 @@ func Expand(cfg *Config, root string, dryRun bool) (Result, error) {
 			}
 			id = m[1]
 		}
-		moves = append(moves, Move{From: name, To: filepath.Join(id, cfg.Subdir, name)})
+		moves = append(moves, Move{From: name, To: path.Join(id, cfg.Subdir, name)})
 	}
 
 	cl := &claims{seen: map[string]bool{}}
 	runPool(cfg.Concurrency, moves, func(mv Move) {
-		if err := moveFile(root, mv, cl, dryRun); err != nil {
+		if err := moveFile(st, mv, cl, dryRun); err != nil {
 			col.fail(err)
 			return
 		}
@@ -372,7 +389,7 @@ func Expand(cfg *Config, root string, dryRun bool) (Result, error) {
 		for _, mv := range res.Moved {
 			delete(manifest, mv.From)
 		}
-		if err := writeManifest(manifestPath, manifest); err != nil {
+		if err := writeManifest(st, cfg.ManifestFile, manifest); err != nil {
 			return res, fmt.Errorf("write manifest: %w", err)
 		}
 	}
@@ -418,7 +435,7 @@ func main() {
 		usage()
 	}
 	cmd := os.Args[1]
-	var run func(*Config, string, bool) (Result, error)
+	var run func(*Config, Store, bool) (Result, error)
 	switch cmd {
 	case "flatten":
 		run = Flatten
@@ -434,6 +451,7 @@ func main() {
 	fset := flag.NewFlagSet(cmd, flag.ExitOnError)
 	cfgPath := fset.String("config", "config.yaml", "path to YAML config")
 	collID := fset.String("collection_identifier", "", "collection identifier (overrides config)")
+	rootPath := fset.String("root_path", "", "backup root, a directory or s3://bucket/prefix (overrides config)")
 	dryRun := fset.Bool("dry_run", false, "report what would be moved without changing anything")
 	verbose := fset.Bool("v", false, "print every file moved and directory removed")
 	fset.Parse(os.Args[2:])
@@ -446,6 +464,9 @@ func main() {
 	if *collID != "" {
 		cfg.CollectionIdentifier = *collID
 	}
+	if *rootPath != "" {
+		cfg.RootPath = *rootPath
+	}
 	root, err := cfg.resolveRoot()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
@@ -453,7 +474,13 @@ func main() {
 	}
 	fmt.Println("root:", root)
 
-	res, err := run(cfg, root, *dryRun)
+	st, err := openStore(context.Background(), cfg, root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "store:", err)
+		os.Exit(1)
+	}
+
+	res, err := run(cfg, st, *dryRun)
 	printResult(cmd, res, *dryRun, *verbose)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, cmd+":", err)

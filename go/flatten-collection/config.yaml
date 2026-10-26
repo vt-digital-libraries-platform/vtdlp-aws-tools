@@ -5,8 +5,14 @@
 # {collection_identifier} in root_path. Overridable with -collection_identifier.
 collection_identifier: glink
 
-# Backup root: the directory holding the <identifier>/ directories.
+# Backup root: the directory holding the <identifier>/ directories. Either a
+# local path or an s3://bucket/prefix URL. Overridable with -root_path.
 root_path: ~/dev/dlp/assets/{collection_identifier}
+# root_path: s3://my-bucket/backups/{collection_identifier}
+
+# AWS region, used only when root_path is an s3:// URL. Leave empty to take
+# the region from the AWS environment/profile.
+region: us-east-1
 
 # Directory inside each <identifier>/ that holds the files.
 subdir: Access
