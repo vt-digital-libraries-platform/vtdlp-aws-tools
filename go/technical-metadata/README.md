@@ -40,12 +40,25 @@ SHA1, the ETag and the S3 last-modified time have no CSV column. They go in the 
 
 Concurrency has two separate limits: `-s3-concurrency` (default 32) bounds HEAD and ranged-GET requests in flight, and `-hash-concurrency` (default 4) bounds full-file checksum reads, local or S3. A whole-object streaming GET counts against the hashing limit, not the S3 limit, because it lasts as long as the hash does. Each file's metadata reads happen one at a time, so S3 requests in flight are also capped by `-workers`. For S3-heavy runs, raise `-workers` to make use of `-s3-concurrency`.
 
+## Capture-device columns
+
+These are filled from IFD0 (Make, Model, Software, DateTime), the EXIF IFD, and the XMP `aux:Firmware` and `aux:ImageNumber` properties (Phase One records those only in XMP). Tags a file lacks leave their columns blank.
+
+- **Model:** i2s writes `SupraScan Quartz A0 [SN: ] - Quartz HD [SN: 400203]`. The `[SN: …]` parts and the head after ` - ` are dropped. The head comes from `UniqueCameraModel` (50708) and goes in `camera_head_sensor_unit`.
+- **Serial:** `BodySerialNumber` (42033). If that's missing, `CameraSerialNumber` (50735) is used, followed by the head it belongs to (`400203 (Quartz HD head)`). `LocalizedCameraModel` (50709) is a JSONL-only field (`localized_camera_model`).
+- **Software:** if the EXIF IFD has its own `Software` tag (i2s puts the capture application there), that tag is `capture_software`, prefixed with the first word of Make, and IFD0 `Software` is `post_processing_software`. Otherwise IFD0 `Software` is the capture software and the file counts as exported directly from it.
+- **Original capture dimensions:** the EXIF IFD's own `ImageWidth`, `ImageLength` and `XResolution` (i2s).
+- **Formats:** exposure is `1/3 s` for exact reciprocals and `0.4 s` otherwise; aperture is `f/8`; dates are `2025-11-14T02:08:53`, followed by the EXIF `OffsetTime*` value or ` (no time zone)`. Sensor pixel pitch and reproduction ratio are derived from `FocalPlaneXResolution` and the output ppi.
+- **Values the files don't hold:** scanning-guide values in the glink reference, such as i2s firmware 0.02, the 135 mm lens, "Not recorded" placeholders and the expanded Phase One model name, are left blank for the collection config (#10). `last_modified_date_time` is the TIFF `DateTime`, without a zone, until the XMP `ModifyDate` (#7) replaces it. `exif_test.go` lists these differences from `reference.csv`.
+
 ## Layout
 
 - `internal/tiff`: a TIFF/IFD parser over `io.ReaderAt`. It handles both byte orders, IFDs anywhere in the file (Phase One keeps IFD0 at the end), and the EXIF sub-IFD.
 - `source.go`: the `source` interface (random reads plus one full stream), local files, and streaming checksums.
 - `source_s3.go`: the S3 source (HEAD, then ranged GETs through a block cache) and the ETag-as-MD5 rule.
-- `extract.go`: maps the parsed tags to schema columns.
+- `internal/xmp`: reads simple XMP properties (attribute or element form) from the tag-700 packet.
+- `extract.go`: maps the parsed baseline tags to schema columns.
+- `exif.go`: maps IFD0, the EXIF IFD and XMP `aux:` properties to the capture-device columns (see [Capture-device columns](#capture-device-columns)).
 - `run.go`: input resolution and the goroutine worker pool.
 - `output.go`: the CSV and `errors.jsonl` writers.
 

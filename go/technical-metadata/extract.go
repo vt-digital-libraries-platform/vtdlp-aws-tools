@@ -87,6 +87,8 @@ func extract(r *Record, f *tiff.File) {
 			r.set("physical_size_of_image_area_in", fmt.Sprintf("%.2f x %.2f", float64(w)/ppi, float64(h)/ppi))
 		}
 	}
+
+	extractCapture(r, f)
 }
 
 // pixelsPerInch converts XResolution to pixels per inch. ResolutionUnit
