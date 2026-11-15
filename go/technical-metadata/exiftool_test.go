@@ -11,11 +11,15 @@ import (
 	"testing"
 )
 
-// exiftoolTags runs `exiftool -j -n -G1` on path and returns its tags as
-// strings, keyed "Group:Tag" (e.g. "ExifIFD:ExposureTime").
+// exiftoolTags runs `exiftool -j -n -G1 -D` on path and returns its tags
+// as strings, keyed "Group:Tag" (e.g. "ExifIFD:ExposureTime") and also
+// "Group:#<id>" (e.g. "ExifIFD:#42033"). The ID form is needed where
+// ExifTool gives two tags one name: it calls both BodySerialNumber (42033)
+// and Photoshop's 65001 "SerialNumber", and i2s files carry a
+// "productSN()" placeholder in 65001.
 func exiftoolTags(t *testing.T, path string) map[string]string {
 	t.Helper()
-	out, err := exec.Command("exiftool", "-j", "-n", "-G1", path).Output()
+	out, err := exec.Command("exiftool", "-j", "-n", "-G1", "-D", path).Output()
 	if err != nil {
 		t.Fatalf("exiftool %s: %v", path, err)
 	}
@@ -26,12 +30,28 @@ func exiftoolTags(t *testing.T, path string) map[string]string {
 		t.Fatalf("exiftool JSON: %v (%d objects)", err, len(docs))
 	}
 	tags := map[string]string{}
-	for k, v := range docs[0] {
+	str := func(v any) (string, bool) {
 		switch v := v.(type) {
 		case string:
-			tags[k] = strings.TrimSpace(v)
+			return strings.TrimSpace(v), true
 		case json.Number:
-			tags[k] = v.String()
+			return v.String(), true
+		}
+		return "", false
+	}
+	for k, v := range docs[0] {
+		obj, ok := v.(map[string]any) // -D: {"id": N, "val": V}
+		if !ok {
+			continue
+		}
+		val, ok := str(obj["val"])
+		if !ok {
+			continue
+		}
+		tags[k] = val
+		if id, ok := obj["id"].(json.Number); ok {
+			group, _, _ := strings.Cut(k, ":")
+			tags[group+":#"+id.String()] = val
 		}
 	}
 	return tags
@@ -118,11 +138,11 @@ func TestExifToolAgreesOnCaptureDeviceColumns(t *testing.T) {
 				t.Errorf("model = %q, not a prefix of exiftool IFD0:Model %q", got["model"], m)
 			}
 			equal("camera_head_sensor_unit", "ExifIFD:UniqueCameraModel")
-			serial := et["ExifIFD:SerialNumber"]
+			serial := et["ExifIFD:#42033"] // BodySerialNumber, by ID (see exiftoolTags)
 			if serial == "" {
 				serial = et["ExifIFD:CameraSerialNumber"]
 			}
-			prefix("body_camera_serial_number", serial, "SerialNumber or CameraSerialNumber")
+			prefix("body_camera_serial_number", serial, "BodySerialNumber or CameraSerialNumber")
 			// Our firmware leads with the version ExifTool's raw string holds.
 			fw, ours := et["XMP-aux:Firmware"], strings.Fields(got["firmware"])
 			switch {
