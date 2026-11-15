@@ -27,6 +27,7 @@ const (
 	tagExposureProgram       = 34850
 	tagISO                   = 34855
 	tagDateTimeOriginal      = 36867
+	tagColorSpace            = 40961
 	tagOffsetTime            = 36880
 	tagOffsetTimeOriginal    = 36881
 	tagExposureBias          = 37380

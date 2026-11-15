@@ -49,16 +49,33 @@ These are filled from IFD0 (Make, Model, Software, DateTime), the EXIF IFD, and 
 - **Software:** if the EXIF IFD has its own `Software` tag (i2s puts the capture application there), that tag is `capture_software`, prefixed with the first word of Make, and IFD0 `Software` is `post_processing_software`. Otherwise IFD0 `Software` is the capture software and the file counts as exported directly from it.
 - **Original capture dimensions:** the EXIF IFD's own `ImageWidth`, `ImageLength` and `XResolution` (i2s).
 - **Formats:** exposure is `1/3 s` for exact reciprocals and `0.4 s` otherwise; aperture is `f/8`; dates are `2025-11-14T02:08:53`, followed by the EXIF `OffsetTime*` value or ` (no time zone)`. Sensor pixel pitch and reproduction ratio are derived from `FocalPlaneXResolution` and the output ppi.
-- **Values the files don't hold:** scanning-guide values in the glink reference, such as i2s firmware 0.02, the 135 mm lens, "Not recorded" placeholders and the expanded Phase One model name, are left blank for the collection config (#10). `last_modified_date_time` is the TIFF `DateTime`, without a zone, until the XMP `ModifyDate` (#7) replaces it. `exif_test.go` lists these differences from `reference.csv`.
+- **Values the files don't hold:** scanning-guide values in the glink reference, such as i2s firmware 0.02, the 135 mm lens, "Not recorded" placeholders and the expanded Phase One model name, are left blank for the collection config (#10). `exif_test.go` lists these differences from `reference.csv`.
+
+## XMP, Photoshop resource and ICC profile columns
+
+- **ICC profile** (IFD0 tag 34675): `icc_profile` and `icc_profile_copyright_string` come from the profile's `desc` and `cprt` tags. Both ICC v2 (`desc`/`text`) and v4 (`mluc`, English record preferred) types are read. The profile's size goes in the JSONL-only field `icc_profile_size_bytes`. The two glink device types embed different copies of Adobe RGB (1998): 560 bytes and "Copyright 2000" for Phase One, 544 bytes and "(c) 1998" for i2s.
+- **EXIF color space:** `ColorSpace` (40961) as `65535 (Uncalibrated)`. If the file has an EXIF IFD without that tag, the column is `(not set)`, as in the glink reference. With no EXIF IFD, it's blank.
+- **XMP** (tag 700):
+  - `photoshop:ColorMode` gives `photoshop_color_mode` (`3 (RGB)`).
+  - `xmpMM:DocumentID` gives `photoshop_document_id`.
+  - `xmp:ModifyDate`, when present, replaces the TIFF `DateTime` in `last_modified_date_time`. It is kept as written (`2026-03-28T06:59:30-04:00`), with ` (no time zone)` added when it has no zone.
+  - JSONL-only fields: `xmp_modify_date` (raw), `creator_tool` (`xmp:CreatorTool`), `xmp_derived_from` (`xmpMM:DerivedFrom`'s `stRef:documentID`) and `xmp_history`. `xmp_history` is the `xmpMM:History` events as `<action> <when> <agent>`, joined by `; `.
+  - Struct and history fields can be written as attributes or as child elements.
+- **Photoshop image resources** (tag 34377, `8BIM` blocks): the slices group name (resource 1050, version-6 layout) is the document name Photoshop recorded. For i2s scans that is the original capture file name (`lgpst…`). It goes in `original_capture_file_name` unless it equals the file's own name without its extension.
+
+These blocks are ordinary IFD0 tag values, so on S3 they come through the same ranged reads as the other tags. A file without one of the blocks, or with a block that is truncated or not in the expected format, gets blank columns rather than an error.
 
 ## Layout
 
 - `internal/tiff`: a TIFF/IFD parser over `io.ReaderAt`. It handles both byte orders, IFDs anywhere in the file (Phase One keeps IFD0 at the end), and the EXIF sub-IFD.
 - `source.go`: the `source` interface (random reads plus one full stream), local files, and streaming checksums.
 - `source_s3.go`: the S3 source (HEAD, then ranged GETs through a block cache) and the ETag-as-MD5 rule.
-- `internal/xmp`: reads simple XMP properties (attribute or element form) from the tag-700 packet.
+- `internal/xmp`: reads simple XMP properties, structs (`Struct`) and `xmpMM:History` events (attribute or element form) from the tag-700 packet.
+- `internal/icc`: reads an ICC profile's size, description and copyright.
+- `internal/psir`: splits Photoshop image resources (`8BIM`) and reads the slices group name.
 - `extract.go`: maps the parsed baseline tags to schema columns.
 - `exif.go`: maps IFD0, the EXIF IFD and XMP `aux:` properties to the capture-device columns (see [Capture-device columns](#capture-device-columns)).
+- `profile.go`: maps the ICC profile, EXIF color space, XMP and Photoshop resources to their columns (see [XMP, Photoshop resource and ICC profile columns](#xmp-photoshop-resource-and-icc-profile-columns)).
 - `run.go`: input resolution and the goroutine worker pool.
 - `output.go`: the CSV and `errors.jsonl` writers.
 

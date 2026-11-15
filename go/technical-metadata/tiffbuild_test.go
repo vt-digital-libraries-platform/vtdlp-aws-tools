@@ -9,7 +9,7 @@ import (
 )
 
 // tag is one entry for buildTIFF. Value is a string (ASCII), []uint16
-// (SHORT), []uint32 (LONG) or [][2]uint32 (RATIONAL).
+// (SHORT), []uint32 (LONG), [][2]uint32 (RATIONAL) or []byte (UNDEFINED).
 type tag struct {
 	ID    uint16
 	Value any
@@ -40,6 +40,8 @@ func buildTIFF(t *testing.T, name string, ifd0, exif []tag) string {
 			switch v := tg.Value.(type) {
 			case string:
 				typ, count, val = 2, uint32(len(v)+1), append([]byte(v), 0)
+			case []byte:
+				typ, count, val = 7, uint32(len(v)), v
 			case []uint16:
 				typ, count = 3, uint32(len(v))
 				for _, x := range v {

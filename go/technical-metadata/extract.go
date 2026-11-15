@@ -89,6 +89,7 @@ func extract(r *Record, f *tiff.File) {
 	}
 
 	extractCapture(r, f)
+	extractProfile(r, f)
 }
 
 // pixelsPerInch converts XResolution to pixels per inch. ResolutionUnit

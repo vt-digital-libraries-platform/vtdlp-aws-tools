@@ -30,12 +30,23 @@ func exiftoolTags(t *testing.T, path string) map[string]string {
 		t.Fatalf("exiftool JSON: %v (%d objects)", err, len(docs))
 	}
 	tags := map[string]string{}
-	str := func(v any) (string, bool) {
+	var str func(v any) (string, bool)
+	str = func(v any) (string, bool) {
 		switch v := v.(type) {
 		case string:
 			return strings.TrimSpace(v), true
 		case json.Number:
 			return v.String(), true
+		case []any: // list-valued XMP (e.g. HistoryAction): items joined by "\n"
+			parts := make([]string, 0, len(v))
+			for _, x := range v {
+				s, ok := str(x)
+				if !ok {
+					return "", false
+				}
+				parts = append(parts, s)
+			}
+			return strings.Join(parts, "\n"), true
 		}
 		return "", false
 	}
@@ -79,6 +90,15 @@ func exifToISO(s string) string {
 		return s
 	}
 	return strings.Replace(s[:10], ":", "-", 2) + "T" + s[11:19]
+}
+
+// exifToolXMPDate is ExifTool's form of an XMP date, "2026:03:28
+// 06:59:30-04:00", back in XMP form: "2026-03-28T06:59:30-04:00".
+func exifToolXMPDate(s string) string {
+	if len(s) < 19 {
+		return s
+	}
+	return exifToISO(s) + s[19:]
 }
 
 // TestExifToolAgreesOnCaptureDeviceColumns cross-checks the capture-device
@@ -202,6 +222,74 @@ func TestExifToolAgreesOnCaptureDeviceColumns(t *testing.T) {
 			} else if g := strings.NewReplacer("(", "", ")", "").Replace(got["capture_software"]); g != et["IFD0:Software"] {
 				t.Errorf("capture_software = %q, exiftool IFD0:Software = %q", got["capture_software"], et["IFD0:Software"])
 			}
+		})
+	}
+}
+
+// TestExifToolAgreesOnProfileFields cross-checks the XMP, Photoshop
+// image-resource and ICC profile fields (#7) for the fixtures against
+// ExifTool.
+func TestExifToolAgreesOnProfileFields(t *testing.T) {
+	if _, err := exec.LookPath("exiftool"); err != nil {
+		t.Skip("exiftool not installed")
+	}
+	needFixtures(t)
+	for _, path := range []string{phaseOneTIFF, i2sTIFF} {
+		name := filepath.Base(path)
+		t.Run(name, func(t *testing.T) {
+			in, err := parseInput(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, et := processOne(t, in, RunOptions{Workers: 1}), exiftoolTags(t, path)
+			check := func(what, got, want string) {
+				t.Helper()
+				if got != want {
+					t.Errorf("%s = %q, exiftool %q", what, got, want)
+				}
+			}
+
+			check("icc_profile", r.Values["icc_profile"], et["ICC_Profile:ProfileDescription"])
+			check("icc_profile_copyright_string", r.Values["icc_profile_copyright_string"], et["ICC_Profile:ProfileCopyright"])
+			icc, err := exec.Command("exiftool", "-b", "-ICC_Profile", path).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("icc_profile_size_bytes", r.Extra["icc_profile_size_bytes"], strconv.Itoa(len(icc)))
+
+			cs, _, _ := strings.Cut(r.Values["exif_color_space"], " ")
+			if r.Values["exif_color_space"] == "(not set)" {
+				cs = ""
+			}
+			check("exif_color_space code", cs, et["ExifIFD:ColorSpace"])
+			mode, _, _ := strings.Cut(r.Values["photoshop_color_mode"], " ")
+			check("photoshop_color_mode code", mode, et["XMP-photoshop:ColorMode"])
+			check("photoshop_document_id", r.Values["photoshop_document_id"], et["XMP-xmpMM:DocumentID"])
+			check("xmp_modify_date", r.Extra["xmp_modify_date"], exifToolXMPDate(et["XMP-xmp:ModifyDate"]))
+			check("creator_tool", r.Extra["creator_tool"], et["XMP-xmp:CreatorTool"])
+			check("xmp_derived_from", r.Extra["xmp_derived_from"], et["XMP-xmpMM:DerivedFromDocumentID"])
+
+			// The slice name is the capture name unless it is the file's own.
+			slice := et["Photoshop:SlicesGroupName"]
+			if slice == strings.TrimSuffix(name, filepath.Ext(name)) {
+				slice = ""
+			}
+			check("original_capture_file_name", r.Values["original_capture_file_name"], slice)
+
+			var events []string
+			actions := strings.Split(et["XMP-xmpMM:HistoryAction"], "\n")
+			whens := strings.Split(et["XMP-xmpMM:HistoryWhen"], "\n")
+			agents := strings.Split(et["XMP-xmpMM:HistorySoftwareAgent"], "\n")
+			if len(whens) != len(actions) || len(agents) != len(actions) {
+				t.Fatalf("exiftool history lists differ in length: %d actions, %d whens, %d agents", len(actions), len(whens), len(agents))
+			}
+			for i, a := range actions {
+				if a == "" {
+					continue
+				}
+				events = append(events, a+" "+exifToolXMPDate(whens[i])+" "+agents[i])
+			}
+			check("xmp_history", r.Extra["xmp_history"], strings.Join(events, "; "))
 		})
 	}
 }

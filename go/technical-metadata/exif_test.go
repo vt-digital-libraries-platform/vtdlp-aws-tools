@@ -20,9 +20,8 @@ var captureColumns = []string{
 
 // knownDifferences are reference.csv values the files themselves do not
 // record: they came from the scanning guide or were written by hand. The
-// tool leaves them blank (or, for last_modified_date_time, gives the TIFF
-// DateTime without a zone) until the collection config (#10) and the XMP
-// parser (#7) supply them. Each entry is file -> column -> what we emit.
+// tool leaves them blank until the collection config (#10) supplies
+// them. Each entry is file -> column -> what we emit.
 var knownDifferences = map[string]map[string]string{
 	"glink001001001.tif": {
 		"model":                       "IQ3 100MP Trichr", // reference adds "(IQ3 100MP Trichromatic)" by hand
@@ -46,8 +45,6 @@ var knownDifferences = map[string]map[string]string{
 		"metering_mode":               "",
 		"light_source":                "",
 		"white_balance":               "",
-		// The reference takes xmp:ModifyDate, which carries a zone (#7).
-		"last_modified_date_time": "2026-03-28T06:59:30 (no time zone)",
 	},
 }
 
