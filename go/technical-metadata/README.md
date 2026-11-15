@@ -1,13 +1,16 @@
 # techmeta
 
-Extracts technical metadata from still-image originals (TIFF) for ingest. It reads only the bytes that hold IFDs and tag values, never the image data, except to compute a full-file checksum.
+Extracts technical metadata from still-image originals (TIFF) for ingest, from local disk or S3. It reads only the bytes that hold IFDs and tag values, never the image data, except when a full-file checksum is needed (see [Checksums](#checksums)).
 
 ## Usage
 
 ```sh
 go build -o techmeta .
-./techmeta run [-o DIR] [-workers N] <path>...
+./techmeta run [-o DIR] [-workers N] [-sha1] [-region R] \
+    [-s3-concurrency N] [-hash-concurrency N] <path|s3://bucket/key>...
 ```
+
+`s3://bucket/key` inputs work wherever local paths do. AWS credentials and the region come from the usual AWS environment/profile; `-region` overrides the region. No S3 client is created unless an input is an `s3://` URI.
 
 `run` writes these files to `DIR` (default `./technical_metadata/`):
 
@@ -18,9 +21,30 @@ A failure on one file doesn't stop the run. The process exits non-zero if any fi
 
 Output rows are sorted by file key and duplicate inputs are dropped, so the output doesn't depend on `-workers`.
 
+## S3 reads
+
+Each S3 object gets one `HeadObject` call (checksum mode enabled), which supplies the size, ETag, last-modified time and CRC64NVME. After that the parser reads through ranged `GetObject` calls, in 64 KiB blocks with a per-file block cache (adjacent missing blocks are fetched together). For the glink fixtures, that comes to 3 GETs and 140 KB of a 79 MB Phase One file, and 2 GETs and 113 KB of a 371 MB i2s file. Every GET sends `If-Match` with the HEAD's ETag, so an object replaced mid-run fails rather than mixing two versions.
+
+## Checksums
+
+| Column / field | Local file | S3, single-part upload | S3, multipart upload (`-N` ETag) |
+|---|---|---|---|
+| `md5_checksum` | streamed | the ETag | streamed |
+| `s3_crc64nvme_checksum` | blank | from HEAD (base64; blank if S3 has none) | same |
+| `s3_uri` | blank | the input URI | same |
+| SHA1 (`-sha1`) | streamed | streamed | streamed |
+
+The `-N` suffix on the ETag, not the object size, decides whether the ETag is the MD5. An ETag that isn't 32 hex digits is also streamed. Streaming happens in memory (nothing is written to disk, so it fits within Lambda's `/tmp`), and a file is read at most once however many digests it needs. When `-sha1` streams an object whose ETag is an MD5, the streamed MD5 is used, and a mismatch with the ETag is recorded as a warning.
+
+SHA1, the ETag and the S3 last-modified time have no CSV column. They go in the record's JSONL-only fields (`sha1_checksum`, `s3_etag`, `s3_last_modified`), which the JSONL output (#9) will write.
+
+Concurrency has two separate limits: `-s3-concurrency` (default 32) bounds HEAD and ranged-GET requests in flight, and `-hash-concurrency` (default 4) bounds full-file checksum reads, local or S3. A whole-object streaming GET counts against the hashing limit, not the S3 limit, because it lasts as long as the hash does. Each file's metadata reads happen one at a time, so S3 requests in flight are also capped by `-workers`. For S3-heavy runs, raise `-workers` to make use of `-s3-concurrency`.
+
 ## Layout
 
 - `internal/tiff`: a TIFF/IFD parser over `io.ReaderAt`. It handles both byte orders, IFDs anywhere in the file (Phase One keeps IFD0 at the end), and the EXIF sub-IFD.
+- `source.go`: the `source` interface (random reads plus one full stream), local files, and streaming checksums.
+- `source_s3.go`: the S3 source (HEAD, then ranged GETs through a block cache) and the ETag-as-MD5 rule.
 - `extract.go`: maps the parsed tags to schema columns.
 - `run.go`: input resolution and the goroutine worker pool.
 - `output.go`: the CSV and `errors.jsonl` writers.
@@ -36,5 +60,7 @@ The fixtures are the two glink example originals, stored with Git LFS:
 
 - `testdata/glink001001001.tif`: Phase One / Capture One, IFD0 at the end of the file
 - `testdata/glink002096001.tif`: i2s / Photoshop, IFD0 at offset 8
+
+S3 tests use an in-memory fake S3 (`fakes3_test.go`, the same pattern as `flatten-collection`). It serves the fixtures from disk, honours `Range` and `If-Match`, and counts requests and bytes served.
 
 `testdata/reference.csv` holds their rows from the hand-built glink `technical_metadata.csv`. Tests that need the TIFFs are skipped when LFS hasn't fetched them.

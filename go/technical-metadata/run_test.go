@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -112,8 +113,13 @@ func reference(t *testing.T) map[string]map[string]string {
 func runTool(t *testing.T, args ...string) (int, string) {
 	t.Helper()
 	var stderr strings.Builder
-	code := runMain(context.Background(), args, io.Discard, &stderr, testEnv(nil))
+	code := runMain(context.Background(), args, io.Discard, &stderr, testEnv(nil), noS3)
 	return code, stderr.String()
+}
+
+// noS3 is an S3 opener for tests that have no S3 inputs.
+func noS3(context.Context, string) (s3API, error) {
+	return nil, errors.New("test has no S3")
 }
 
 // testEnv is an environment lookup that sees only vars, never the real
