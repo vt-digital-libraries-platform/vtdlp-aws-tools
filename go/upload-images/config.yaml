@@ -1,0 +1,43 @@
+# Configuration for upload-images.
+# Run with: upload-images -config config.yaml [-dry-run]
+
+# Local directory holding the images. Not searched recursively.
+source_dir: ~/dev/dlp/assets/vtec/media/thumbs
+
+# Substituted for {collection} in key templates.
+collection: vtec
+
+# Matched against each file name without its extension. The first capture
+# group is {identifier}: VTEC000004385_thumbnail -> VTEC000004385. Files
+# that don't match are not uploaded (reported as skip-no-match).
+identifier_pattern: '^(.+)_thumbnail$'
+
+# File extensions (case-insensitive) to upload.
+extensions:
+  - .png
+
+# AWS region. Leave empty to take it from the AWS environment/profile.
+region: us-east-1
+
+# Number of goroutines uploading in parallel.
+concurrency: 16
+
+# Files from multipart_threshold_mb MiB up are uploaded in part_size_mb MiB
+# parts.
+part_size_mb: 8
+multipart_threshold_mb: 16
+
+# The CSV report is written here.
+output_dir: output
+
+# Every selected file is uploaded once to every target. Placeholders:
+#   {collection}  the collection above
+#   {identifier}  first capture group of identifier_pattern
+#   {basename}    file name without its extension
+#   {filename}    full file name
+#   {ext}         extension without the dot, as written (png)
+targets:
+  - bucket: <dev-source-bucket>
+    key_template: federated/{collection}/{identifier}/3D/GLB/{filename}
+  - bucket: <dev-image-bucket>
+    key_template: federated/{collection}/{identifier}/3d/{filename}
