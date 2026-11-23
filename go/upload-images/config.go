@@ -12,13 +12,31 @@ import (
 )
 
 // Target is one S3 destination. Every selected local file is uploaded once
-// to every target.
+// to each of the preservation and access targets.
 type Target struct {
 	// Bucket is the destination bucket. A bucket name containing dots is
 	// addressed path-style, since its virtual-hosted name would fail TLS.
 	Bucket string `yaml:"bucket"`
 	// KeyTemplate builds the object key. See placeholders.
 	KeyTemplate string `yaml:"key_template"`
+}
+
+// AccessTarget is the access bucket: a Target whose uploads are also
+// recorded in DynamoDB.
+type AccessTarget struct {
+	Target `yaml:",inline"`
+	// ThumbnailURLTemplate builds the URL stored in the record's
+	// thumbnail_path. It takes the key placeholders plus {key}, the
+	// rendered access key.
+	ThumbnailURLTemplate string `yaml:"thumbnail_url_template"`
+}
+
+// DynamoDBConfig names the table whose records' thumbnail_path is kept in
+// step with the access bucket.
+type DynamoDBConfig struct {
+	Table string `yaml:"table"`
+	// Index is the global secondary index keyed on "identifier".
+	Index string `yaml:"index"`
 }
 
 type Config struct {
@@ -44,8 +62,14 @@ type Config struct {
 	// are multipart.
 	MultipartThresholdMB int64 `yaml:"multipart_threshold_mb"`
 	// OutputDir receives the CSV report.
-	OutputDir string   `yaml:"output_dir"`
-	Targets   []Target `yaml:"targets"`
+	OutputDir string `yaml:"output_dir"`
+	// Preservation is uploaded to first. If it fails, the access upload
+	// and DynamoDB update for that file are cancelled.
+	Preservation Target `yaml:"preservation_bucket"`
+	// Access is uploaded to second, then the record's thumbnail_path is
+	// updated to point at it.
+	Access   AccessTarget   `yaml:"access_bucket"`
+	DynamoDB DynamoDBConfig `yaml:"dynamodb"`
 
 	identifierRE *regexp.Regexp
 }
@@ -60,6 +84,16 @@ var placeholders = map[string]bool{
 }
 
 var placeholderRE = regexp.MustCompile(`\{([a-z_]+)\}`)
+
+// urlPlaceholders are the names a thumbnail URL template may use: the key
+// placeholders plus {key}, the rendered access key.
+var urlPlaceholders = map[string]bool{"key": true}
+
+func init() {
+	for p := range placeholders {
+		urlPlaceholders[p] = true
+	}
+}
 
 // renderKey fills a key template's placeholders from vars.
 func renderKey(tmpl string, vars map[string]string) string {
@@ -128,27 +162,46 @@ func (c *Config) resolve() error {
 		c.OutputDir = "output"
 	}
 	c.OutputDir = expandHome(c.OutputDir)
-	if len(c.Targets) == 0 {
-		return errors.New("at least one target is required")
+	if err := c.checkTemplate("preservation_bucket.key_template", c.Preservation.KeyTemplate, placeholders); err != nil {
+		return err
 	}
-	for i, t := range c.Targets {
-		if t.Bucket == "" {
-			return fmt.Errorf("targets[%d]: bucket is required", i)
+	if c.Preservation.Bucket == "" {
+		return errors.New("preservation_bucket.bucket is required")
+	}
+	if err := c.checkTemplate("access_bucket.key_template", c.Access.KeyTemplate, placeholders); err != nil {
+		return err
+	}
+	if c.Access.Bucket == "" {
+		return errors.New("access_bucket.bucket is required")
+	}
+	if err := c.checkTemplate("access_bucket.thumbnail_url_template", c.Access.ThumbnailURLTemplate, urlPlaceholders); err != nil {
+		return err
+	}
+	if c.DynamoDB.Table == "" {
+		return errors.New("dynamodb.table is required")
+	}
+	if c.DynamoDB.Index == "" {
+		c.DynamoDB.Index = "Identifier"
+	}
+	return nil
+}
+
+// checkTemplate validates a key or URL template named name, allowing the
+// placeholders in allowed.
+func (c *Config) checkTemplate(name, tmpl string, allowed map[string]bool) error {
+	if tmpl == "" {
+		return fmt.Errorf("%s is required", name)
+	}
+	if strings.HasPrefix(tmpl, "/") {
+		return fmt.Errorf("%s must not start with /", name)
+	}
+	for _, m := range placeholderRE.FindAllStringSubmatch(tmpl, -1) {
+		if !allowed[m[1]] {
+			return fmt.Errorf("%s: unknown placeholder {%s}", name, m[1])
 		}
-		if t.KeyTemplate == "" {
-			return fmt.Errorf("targets[%d]: key_template is required", i)
-		}
-		if strings.HasPrefix(t.KeyTemplate, "/") {
-			return fmt.Errorf("targets[%d]: key_template must not start with /", i)
-		}
-		for _, m := range placeholderRE.FindAllStringSubmatch(t.KeyTemplate, -1) {
-			if !placeholders[m[1]] {
-				return fmt.Errorf("targets[%d]: unknown placeholder {%s}", i, m[1])
-			}
-		}
-		if strings.Contains(t.KeyTemplate, "{collection}") && c.Collection == "" {
-			return fmt.Errorf("targets[%d]: key_template uses {collection} but collection is empty", i)
-		}
+	}
+	if strings.Contains(tmpl, "{collection}") && c.Collection == "" {
+		return fmt.Errorf("%s uses {collection} but collection is empty", name)
 	}
 	return nil
 }

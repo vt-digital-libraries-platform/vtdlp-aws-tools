@@ -1,5 +1,7 @@
-// Command upload-images uploads the images in a local directory to one or
-// more S3 targets, building each object key from a template. See README.md.
+// Command upload-images uploads the images in a local directory to a
+// preservation and an access S3 bucket, building each object key from a
+// template, and points each record's thumbnail_path in DynamoDB at the
+// access copy. See README.md.
 package main
 
 import (
@@ -13,12 +15,13 @@ import (
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "path to the YAML config file")
-	dryRun := flag.Bool("dry-run", false, "check S3 and report what would be done, without writing anything")
+	dryRun := flag.Bool("dry-run", false, "check S3 and DynamoDB and report what would be done, without writing anything")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -42,17 +45,26 @@ func mainErr(ctx context.Context, configPath string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
-	targets := make([]*target, len(cfg.Targets))
-	for i, t := range cfg.Targets {
-		client := s3.NewFromConfig(awsCfg, func(o *s3.Options) {
+	s3Client := func(bucket string) *s3.Client {
+		return s3.NewFromConfig(awsCfg, func(o *s3.Options) {
 			// A dotted bucket name in a virtual-hosted URL doesn't match
 			// S3's wildcard TLS certificate.
-			o.UsePathStyle = strings.Contains(t.Bucket, ".")
+			o.UsePathStyle = strings.Contains(bucket, ".")
 		})
-		targets[i] = newTarget(t, client, cfg)
+	}
+	u := &uploader{
+		preservation: newTarget(cfg.Preservation, s3Client(cfg.Preservation.Bucket), cfg),
+		access:       newTarget(cfg.Access.Target, s3Client(cfg.Access.Bucket), cfg),
+		urlTemplate:  cfg.Access.ThumbnailURLTemplate,
+		records: &records{
+			client: dynamodb.NewFromConfig(awsCfg),
+			table:  cfg.DynamoDB.Table,
+			index:  cfg.DynamoDB.Index,
+			now:    time.Now,
+		},
 	}
 
-	results, err := run(ctx, cfg, targets, dryRun)
+	results, err := run(ctx, cfg, u, dryRun)
 	if err != nil {
 		return err
 	}
@@ -62,8 +74,8 @@ func mainErr(ctx context.Context, configPath string, dryRun bool) error {
 	}
 	printSummary(os.Stdout, results, dryRun)
 	fmt.Println("Report:", report)
-	if n := summarize(results)[ActionFail]; n > 0 {
-		return fmt.Errorf("%d upload(s) failed", n)
+	if n := failures(results); n > 0 {
+		return fmt.Errorf("%d row(s) failed", n)
 	}
 	return nil
 }

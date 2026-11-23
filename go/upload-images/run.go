@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,31 +59,67 @@ func scan(cfg *Config) ([]localFile, []Result, error) {
 	return files, skipped, nil
 }
 
-// run uploads every file to every target, with cfg.Concurrency goroutines
-// each working through (file, target) pairs. Results are sorted by local
-// path, then target order.
-func run(ctx context.Context, cfg *Config, targets []*target, dryRun bool) ([]Result, error) {
+// uploader is the per-file pipeline: preservation, then access, then the
+// DynamoDB record.
+type uploader struct {
+	preservation *target
+	access       *target
+	urlTemplate  string
+	records      *records
+}
+
+// processFile uploads f to the preservation bucket, then, unless that
+// failed, to the access bucket, then, unless that failed, sets the
+// record's thumbnail_path to the access URL.
+func (u *uploader) processFile(ctx context.Context, f localFile, dryRun bool) (pres, acc Result) {
+	pres = u.preservation.process(ctx, f, dryRun)
+	if pres.Action == ActionFail {
+		acc = Result{
+			LocalPath: f.path,
+			Bucket:    u.access.Bucket,
+			Key:       renderKey(u.access.KeyTemplate, f.vars),
+			Action:    ActionCancelled,
+			Err:       errors.New("preservation failed"),
+		}
+		return pres, acc
+	}
+	acc = u.access.process(ctx, f, dryRun)
+	if acc.Action == ActionFail {
+		return pres, acc
+	}
+	vars := maps.Clone(f.vars)
+	vars["key"] = acc.Key
+	acc.NewThumbnailPath = renderKey(u.urlTemplate, vars)
+	var err error
+	acc.DDBAction, acc.OldThumbnailPath, err = u.records.sync(ctx, f.vars["identifier"], acc.NewThumbnailPath, dryRun)
+	if err != nil {
+		acc.Err = err
+	}
+	return pres, acc
+}
+
+// run processes every file with cfg.Concurrency goroutines, each working
+// through whole files. Results are sorted by local path, preservation
+// before access.
+func run(ctx context.Context, cfg *Config, u *uploader, dryRun bool) ([]Result, error) {
 	files, skipped, err := scan(cfg)
 	if err != nil {
 		return nil, err
 	}
-	type job struct{ file, target int }
-	jobs := make(chan job)
-	results := make([]Result, len(files)*len(targets))
+	jobs := make(chan int)
+	results := make([]Result, 2*len(files))
 	var wg sync.WaitGroup
 	for range cfg.Concurrency {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := range jobs {
-				results[j.file*len(targets)+j.target] = targets[j.target].process(ctx, files[j.file], dryRun)
+			for i := range jobs {
+				results[2*i], results[2*i+1] = u.processFile(ctx, files[i], dryRun)
 			}
 		}()
 	}
-	for fi := range files {
-		for ti := range targets {
-			jobs <- job{fi, ti}
-		}
+	for i := range files {
+		jobs <- i
 	}
 	close(jobs)
 	wg.Wait()
@@ -93,13 +131,13 @@ func run(ctx context.Context, cfg *Config, targets []*target, dryRun bool) ([]Re
 
 func writeReport(w io.Writer, results []Result) error {
 	cw := csv.NewWriter(w)
-	cw.Write([]string{"local_path", "bucket", "key", "action", "backup_key", "error"})
+	cw.Write([]string{"local_path", "bucket", "key", "action", "backup_key", "ddb_action", "old_thumbnail_path", "new_thumbnail_path", "error"})
 	for _, r := range results {
 		var e string
 		if r.Err != nil {
 			e = r.Err.Error()
 		}
-		cw.Write([]string{r.LocalPath, r.Bucket, r.Key, string(r.Action), r.BackupKey, e})
+		cw.Write([]string{r.LocalPath, r.Bucket, r.Key, string(r.Action), r.BackupKey, string(r.DDBAction), r.OldThumbnailPath, r.NewThumbnailPath, e})
 	}
 	cw.Flush()
 	return cw.Error()
@@ -127,22 +165,41 @@ func saveReport(dir string, results []Result, dryRun bool, now time.Time) (strin
 	return p, f.Close()
 }
 
-// summarize counts results by action.
-func summarize(results []Result) map[Action]int {
-	n := map[Action]int{}
+// summarize counts results by action and by DynamoDB action.
+func summarize(results []Result) (map[Action]int, map[DDBAction]int) {
+	n, d := map[Action]int{}, map[DDBAction]int{}
 	for _, r := range results {
 		n[r.Action]++
+		if r.DDBAction != "" {
+			d[r.DDBAction]++
+		}
+	}
+	return n, d
+}
+
+// failures counts the results with an error.
+func failures(results []Result) int {
+	n := 0
+	for _, r := range results {
+		if r.Err != nil {
+			n++
+		}
 	}
 	return n
 }
 
 func printSummary(w io.Writer, results []Result, dryRun bool) {
 	if dryRun {
-		fmt.Fprintln(w, "Dry run: nothing was written to S3. Planned actions:")
+		fmt.Fprintln(w, "Dry run: nothing was written to S3 or DynamoDB. Planned actions:")
 	}
-	n := summarize(results)
-	for _, a := range []Action{ActionUpload, ActionBackupAndReplace, ActionRenameVariant, ActionSkipIdentical, ActionSkipNoMatch, ActionFail} {
+	n, d := summarize(results)
+	fmt.Fprintln(w, "S3:")
+	for _, a := range []Action{ActionUpload, ActionBackupAndReplace, ActionRenameVariant, ActionSkipIdentical, ActionSkipNoMatch, ActionCancelled, ActionFail} {
 		fmt.Fprintf(w, "  %-26s %d\n", a, n[a])
+	}
+	fmt.Fprintln(w, "DynamoDB thumbnail_path:")
+	for _, a := range []DDBAction{DDBUpdate, DDBSkipCurrent, DDBFail} {
+		fmt.Fprintf(w, "  %-26s %d\n", a, d[a])
 	}
 	for _, r := range results {
 		if r.Err != nil {

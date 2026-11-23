@@ -30,14 +30,31 @@ multipart_threshold_mb: 16
 # The CSV report is written here.
 output_dir: output
 
-# Every selected file is uploaded once to every target. Placeholders:
+# Each selected file is uploaded to the preservation bucket first, then the
+# access bucket. If the preservation upload fails, the access upload and
+# the DynamoDB update for that file are cancelled.
+#
+# Key template placeholders:
 #   {collection}  the collection above
 #   {identifier}  first capture group of identifier_pattern
 #   {basename}    file name without its extension
 #   {filename}    full file name
 #   {ext}         extension without the dot, as written (png)
-targets:
-  - bucket: <dev-source-bucket>
-    key_template: federated/{collection}/{identifier}/3D/GLB/{filename}
-  - bucket: <dev-image-bucket>
-    key_template: federated/{collection}/{identifier}/3d/{filename}
+preservation_bucket:
+  bucket: <dev-source-bucket>
+  key_template: federated/{collection}/{identifier}/3D/GLB/{filename}
+
+access_bucket:
+  bucket: <dev-image-bucket>
+  key_template: federated/{collection}/{identifier}/3d/{filename}
+  # The URL stored in the record's thumbnail_path. Takes the placeholders
+  # above plus {key}, the rendered access key.
+  thumbnail_url_template: https://<cloudfront-distribution-id>.cloudfront.net/{key}
+
+# After each access upload (or skip-identical), the record whose
+# "identifier" is the file's {identifier} has its thumbnail_path set to the
+# URL above, if it doesn't already hold it.
+dynamodb:
+  table: Archive-<amplify-backend-id>-vtdlpdev
+  # Global secondary index keyed on "identifier".
+  index: Identifier

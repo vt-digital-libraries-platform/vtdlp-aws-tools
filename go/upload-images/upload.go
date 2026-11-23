@@ -46,6 +46,9 @@ const (
 	ActionRenameVariant Action = "rename-variant-and-upload"
 	// ActionSkipNoMatch: the local file isn't an image to upload.
 	ActionSkipNoMatch Action = "skip-no-match"
+	// ActionCancelled: the access upload was not attempted because the
+	// preservation upload failed.
+	ActionCancelled Action = "cancelled"
 	// ActionFail: see the result's error.
 	ActionFail Action = "fail"
 )
@@ -57,7 +60,12 @@ type Result struct {
 	Key       string
 	Action    Action
 	BackupKey string
-	Err       error
+	// DDBAction, OldThumbnailPath and NewThumbnailPath are set on access
+	// rows whose record was checked.
+	DDBAction        DDBAction
+	OldThumbnailPath string
+	NewThumbnailPath string
+	Err              error
 }
 
 // localFile is an image selected for upload.
