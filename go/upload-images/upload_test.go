@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,6 +53,11 @@ func writeFile(t *testing.T, dir, name string, data []byte) string {
 // processOne runs process for dir/thumb against a single target on fake.
 func processOne(t *testing.T, fake *fakeS3, data []byte, dryRun bool) Result {
 	t.Helper()
+	return processWith(t, fake, data, dryRun, nil)
+}
+
+func processWith(t *testing.T, fake *fakeS3, data []byte, dryRun bool, record stepFunc) Result {
+	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, dir, thumb, data)
 	cfg := testConfig(t, dir)
@@ -59,7 +65,7 @@ func processOne(t *testing.T, fake *fakeS3, data []byte, dryRun bool) Result {
 	if err != nil || len(files) != 1 {
 		t.Fatalf("scan: %v, %d files", err, len(files))
 	}
-	return newTarget(cfg.Preservation, fake, cfg).process(context.Background(), files[0], dryRun)
+	return newTarget(cfg.Preservation, fake, cfg).process(context.Background(), files[0], dryRun, record)
 }
 
 func wantObject(t *testing.T, fake *fakeS3, key string, want []byte) {
@@ -225,7 +231,7 @@ func TestUploadFailure(t *testing.T) {
 	fake := newFakeS3()
 	fake.failPut[keyA] = true
 	r := processOne(t, fake, []byte("new"), false)
-	if r.Action != ActionFail || r.Err == nil {
+	if r.Action != ActionUpload || r.Err == nil || len(r.Steps) != 0 {
 		t.Fatalf("result = %+v", r)
 	}
 }
@@ -239,7 +245,7 @@ func TestMultipartUpload(t *testing.T) {
 	cfg.PartSizeMB, cfg.MultipartThresholdMB = 1, 1
 	files, _, _ := scan(cfg)
 	tg := newTarget(cfg.Preservation, fake, cfg)
-	if r := tg.process(context.Background(), files[0], false); r.Action != ActionUpload || r.Err != nil {
+	if r := tg.process(context.Background(), files[0], false, nil); r.Action != ActionUpload || r.Err != nil {
 		t.Fatalf("result = %+v", r)
 	}
 	wantObject(t, fake, keyA, data)
@@ -247,7 +253,7 @@ func TestMultipartUpload(t *testing.T) {
 		t.Fatalf("etag = %q, want a 4-part upload", etag)
 	}
 	// A re-run hashes the multipart object and skips it.
-	if r := tg.process(context.Background(), files[0], false); r.Action != ActionSkipIdentical || r.Err != nil {
+	if r := tg.process(context.Background(), files[0], false, nil); r.Action != ActionSkipIdentical || r.Err != nil {
 		t.Fatalf("re-run result = %+v", r)
 	}
 }
@@ -340,7 +346,16 @@ func TestRunUploadsBothAndUpdatesRecord(t *testing.T) {
 	old := "https://cdn.example.net/federated/vtec/VTEC000004385/3d/VTEC000004385_thumbnail.jpg"
 	p.ddb.add("rec1", ident, old)
 
+	rep, err := openReport(p.cfg.OutputDir, false, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.u.onStep = rep.record
 	results, err := run(context.Background(), p.cfg, p.u, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := rep.finish(results)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,20 +372,8 @@ func TestRunUploadsBothAndUpdatesRecord(t *testing.T) {
 		t.Errorf("failures = %d", n)
 	}
 
-	path, err := saveReport(p.cfg.OutputDir, results, false, time.Date(2026, 11, 22, 15, 4, 5, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(path) != "upload_20261122T150405.csv" {
-		t.Errorf("report name = %s", filepath.Base(path))
-	}
-	f, _ := os.Open(path)
-	defer f.Close()
-	rows, err := csv.NewReader(f).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"local_path", "bucket", "key", "action", "backup_key", "ddb_action", "old_thumbnail_path", "new_thumbnail_path", "error"}; !slices.Equal(rows[0], want) {
+	rows := readCSV(t, path)
+	if !slices.Equal(rows[0], reportHeader) {
 		t.Errorf("header = %v", rows[0])
 	}
 	var got []string
@@ -378,10 +381,12 @@ func TestRunUploadsBothAndUpdatesRecord(t *testing.T) {
 		got = append(got, strings.Join(append([]string{filepath.Base(row[0])}, row[1:]...), "|"))
 	}
 	backup := strings.TrimSuffix(keyB, ".png") + "_backup.png"
+	imgMD5 := md5Hex([]byte("img"))
 	want := []string{
-		"VTEC000004385_thumbnail.png|pres|" + keyA + "|upload|||||",
-		"VTEC000004385_thumbnail.png|acc|" + keyB + "|backup-and-replace|" + backup + "|update|" + old + "|" + wantURL + "|",
-		"fetch.log|||skip-no-match|||||",
+		"VTEC000004385_thumbnail.png|pres|" + keyA + "|upload|||||" + imgMD5 + "|upload||||||||",
+		"VTEC000004385_thumbnail.png|acc|" + keyB + "|backup-and-replace|" + backup + "|" + keyB + "|" + md5Hex([]byte("older")) + "|true|" + imgMD5 +
+			"|backup;upload;ddb|Archive|update|string|" + old + "||" + wantURL + "|2026-11-23T15:04:05.123Z|",
+		"fetch.log|||skip-no-match||||||||||||||",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("report rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -424,7 +429,7 @@ func TestRunPreservationFailureCancelsAccess(t *testing.T) {
 	p.ddb.add("rec1", ident, "old")
 	p.pres.failPut[keyA] = true
 	pres, acc := p.run(t, false)
-	if pres.Action != ActionFail {
+	if pres.Action != ActionUpload || pres.Err == nil {
 		t.Fatalf("preservation = %+v", pres)
 	}
 	if acc.Action != ActionCancelled || acc.Key != keyB || acc.Err == nil || acc.DDBAction != "" {
@@ -449,7 +454,7 @@ func TestRunAccessFailureLeavesRecord(t *testing.T) {
 	if pres.Action != ActionUpload || pres.Err != nil {
 		t.Fatalf("preservation = %+v", pres)
 	}
-	if acc.Action != ActionFail || acc.DDBAction != "" {
+	if acc.Action != ActionUpload || acc.Err == nil || acc.DDBAction != "" {
 		t.Fatalf("access = %+v", acc)
 	}
 	if p.ddb.queries != 0 {
@@ -603,5 +608,182 @@ func TestRenderKey(t *testing.T) {
 	vars := map[string]string{"collection": "vtec", "identifier": "VTEC000004385", "basename": "VTEC000004385_thumbnail", "filename": thumb, "ext": "png"}
 	if got := renderKey(tmplB, vars); got != keyB {
 		t.Errorf("renderKey = %q, want %q", got, keyB)
+	}
+}
+
+// processSteps runs process like processOne and also returns the step
+// lines it recorded.
+func processSteps(t *testing.T, fake *fakeS3, data []byte) (Result, []Result) {
+	t.Helper()
+	var steps []Result
+	r := processWith(t, fake, data, false, func(s Result) { steps = append(steps, s) })
+	return r, steps
+}
+
+func stepsOf(lines []Result) []string {
+	var out []string
+	for _, l := range lines {
+		out = append(out, reportLine(l)[slices.Index(reportHeader, "steps_done")])
+	}
+	return out
+}
+
+func TestRenameVariantRecordsEachStep(t *testing.T) {
+	fake := newFakeS3()
+	variant := strings.Replace(keyA, "thumbnail", "Thumbnail", 1)
+	fake.put(variant, []byte("old"))
+	r, steps := processSteps(t, fake, []byte("new"))
+	if r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	if got, want := stepsOf(steps), []string{"backup", "backup;upload", "backup;upload;delete-variant"}; !slices.Equal(got, want) {
+		t.Fatalf("steps = %v, want %v", got, want)
+	}
+	last := steps[len(steps)-1]
+	if last.Action != ActionRenameVariant || last.ReplacedKey != variant || last.ReplacedMD5 != md5Hex([]byte("old")) || !last.BackupCreated || last.UploadedMD5 != md5Hex([]byte("new")) {
+		t.Fatalf("last step = %+v", last)
+	}
+	if !slices.Equal(r.Steps, last.Steps) {
+		t.Errorf("result steps = %v", r.Steps)
+	}
+}
+
+func TestReusedBackupIsNotCreated(t *testing.T) {
+	fake := newFakeS3()
+	fake.put(keyA, []byte("old"))
+	fake.put(strings.TrimSuffix(keyA, ".png")+"_backup.png", []byte("old"))
+	r, steps := processSteps(t, fake, []byte("new"))
+	if r.Err != nil || r.BackupCreated || r.ReplacedKey != keyA || r.ReplacedMD5 != md5Hex([]byte("old")) {
+		t.Fatalf("result = %+v", r)
+	}
+	if got := stepsOf(steps); !slices.Equal(got, []string{"upload"}) {
+		t.Fatalf("steps = %v, want only upload", got)
+	}
+}
+
+func TestFailedStepKeepsIntendedAction(t *testing.T) {
+	fake := newFakeS3()
+	fake.put(keyA, []byte("old"))
+	fake.failPut[keyA] = true
+	r, steps := processSteps(t, fake, []byte("new"))
+	if r.Action != ActionBackupAndReplace || r.Err == nil || !slices.Equal(r.Steps, []Step{StepBackup}) {
+		t.Fatalf("result = %+v", r)
+	}
+	if len(steps) != 1 {
+		t.Fatalf("steps = %v", stepsOf(steps))
+	}
+}
+
+func TestRunRecordsDDBStepAndOldState(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		thumbnail any
+		state     string
+	}{
+		{"missing", nil, "missing"},
+		{"null", &types.AttributeValueMemberNULL{Value: true}, "null"},
+		{"string", "old", "string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPipeline(t, []byte("img"))
+			p.ddb.add("rec1", ident, tc.thumbnail)
+			p.ddb.items["rec1"]["updatedAt"] = &types.AttributeValueMemberS{Value: "2026-01-02T03:04:05.000Z"}
+			var mu sync.Mutex
+			var lines []Result
+			p.u.onStep = func(r Result) { mu.Lock(); lines = append(lines, r); mu.Unlock() }
+			_, acc := p.run(t, false)
+			if acc.Err != nil || acc.OldThumbnailState != tc.state || acc.OldUpdatedAt != "2026-01-02T03:04:05.000Z" || acc.NewUpdatedAt != "2026-11-23T15:04:05.123Z" || acc.DDBTable != "Archive" {
+				t.Fatalf("access = %+v", acc)
+			}
+			if !slices.Equal(acc.Steps, []Step{StepUpload, StepDDB}) {
+				t.Fatalf("steps = %v", acc.Steps)
+			}
+			last := lines[len(lines)-1]
+			if last.Bucket != "acc" || !slices.Equal(last.Steps, acc.Steps) || last.DDBAction != DDBUpdate {
+				t.Fatalf("last line = %+v", last)
+			}
+		})
+	}
+}
+
+func TestRunSkipCurrentHasNoDDBStep(t *testing.T) {
+	p := newPipeline(t, []byte("img"))
+	p.ddb.add("rec1", ident, wantURL)
+	_, acc := p.run(t, false)
+	if acc.DDBAction != DDBSkipCurrent || !slices.Equal(acc.Steps, []Step{StepUpload}) {
+		t.Fatalf("access = %+v", acc)
+	}
+}
+
+func readCSV(t *testing.T, path string) [][]string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows, err := csv.NewReader(f).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func TestReportStreamsStepsThenRewrites(t *testing.T) {
+	dir := t.TempDir()
+	rep, err := openReport(dir, false, time.Date(2026, 11, 22, 15, 4, 5, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(rep.path) != "upload_20261122T150405.csv" {
+		t.Errorf("report name = %s", filepath.Base(rep.path))
+	}
+	step := Result{LocalPath: "b.png", Bucket: "pres", Key: "k", Action: ActionBackupAndReplace, BackupKey: "k_backup", ReplacedKey: "k", BackupCreated: true, Steps: []Step{StepBackup}}
+	rep.record(step)
+
+	// The step line is on disk before the run finishes.
+	rows := readCSV(t, rep.path)
+	if len(rows) != 2 || rows[1][0] != "b.png" {
+		t.Fatalf("rows mid-run = %v", rows)
+	}
+	h := map[string]int{}
+	for i, c := range rows[0] {
+		h[c] = i
+	}
+	for _, c := range []string{"replaced_key", "replaced_md5", "backup_created", "uploaded_md5", "new_updated_at", "steps_done", "ddb_table", "old_thumbnail_state", "old_updated_at"} {
+		if _, ok := h[c]; !ok {
+			t.Errorf("header lacks %s: %v", c, rows[0])
+		}
+	}
+	if rows[1][h["steps_done"]] != "backup" || rows[1][h["backup_created"]] != "true" {
+		t.Errorf("step line = %v", rows[1])
+	}
+
+	step.Steps = []Step{StepBackup, StepUpload}
+	final := []Result{{LocalPath: "a.png", Action: ActionSkipNoMatch}, step}
+	path, err := rep.finish(final)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = readCSV(t, path)
+	if len(rows) != 3 || rows[1][0] != "a.png" || rows[2][h["steps_done"]] != "backup;upload" || rows[1][h["backup_created"]] != "" {
+		t.Fatalf("final rows = %v", rows)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("dir holds %d files, want only the report", len(entries))
+	}
+}
+
+func TestReportCloseKeepsStepLines(t *testing.T) {
+	rep, err := openReport(t.TempDir(), false, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep.record(Result{LocalPath: "a.png", Bucket: "pres", Action: ActionUpload, Steps: []Step{StepUpload}})
+	if err := rep.close(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := readCSV(t, rep.path); len(rows) != 2 || rows[1][0] != "a.png" {
+		t.Fatalf("rows = %v, want the step line kept", rows)
 	}
 }

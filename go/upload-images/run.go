@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,14 +67,17 @@ type uploader struct {
 	access       *target
 	urlTemplate  string
 	records      *records
+	// onStep, if not nil, is called with a snapshot of a row after each
+	// completed step. It must be safe for concurrent use.
+	onStep stepFunc
 }
 
 // processFile uploads f to the preservation bucket, then, unless that
 // failed, to the access bucket, then, unless that failed, sets the
 // record's thumbnail_path to the access URL.
 func (u *uploader) processFile(ctx context.Context, f localFile, dryRun bool) (pres, acc Result) {
-	pres = u.preservation.process(ctx, f, dryRun)
-	if pres.Action == ActionFail {
+	pres = u.preservation.process(ctx, f, dryRun, u.onStep)
+	if pres.Err != nil {
 		acc = Result{
 			LocalPath: f.path,
 			Bucket:    u.access.Bucket,
@@ -83,17 +87,23 @@ func (u *uploader) processFile(ctx context.Context, f localFile, dryRun bool) (p
 		}
 		return pres, acc
 	}
-	acc = u.access.process(ctx, f, dryRun)
-	if acc.Action == ActionFail {
+	acc = u.access.process(ctx, f, dryRun, u.onStep)
+	if acc.Err != nil {
 		return pres, acc
 	}
 	vars := maps.Clone(f.vars)
 	vars["key"] = acc.Key
 	acc.NewThumbnailPath = renderKey(u.urlTemplate, vars)
-	var err error
-	acc.DDBAction, acc.OldThumbnailPath, err = u.records.sync(ctx, f.vars["identifier"], acc.NewThumbnailPath, dryRun)
+	acc.DDBTable = u.records.table
+	res, err := u.records.sync(ctx, f.vars["identifier"], acc.NewThumbnailPath, dryRun)
+	acc.DDBAction, acc.OldThumbnailState, acc.OldThumbnailPath = res.Action, res.OldState, res.Old
+	acc.OldUpdatedAt, acc.NewUpdatedAt = res.OldUpdatedAt, res.NewUpdatedAt
 	if err != nil {
 		acc.Err = err
+		return pres, acc
+	}
+	if res.Action == DDBUpdate && !dryRun {
+		acc.done(StepDDB, u.onStep)
 	}
 	return pres, acc
 }
@@ -129,40 +139,129 @@ func run(ctx context.Context, cfg *Config, u *uploader, dryRun bool) ([]Result, 
 	return all, nil
 }
 
+// reportHeader is the report's columns. Each line is one row (file and
+// bucket) as it stood: during a run, a line is appended after every
+// completed step, so the last line for a row is its latest state.
+var reportHeader = []string{
+	"local_path", "bucket", "key", "action", "backup_key", "replaced_key", "replaced_md5", "backup_created",
+	"uploaded_md5", "steps_done", "ddb_table", "ddb_action", "old_thumbnail_state",
+	"old_thumbnail_path", "old_updated_at", "new_thumbnail_path", "new_updated_at", "error",
+}
+
+func reportLine(r Result) []string {
+	var e, created string
+	if r.Err != nil {
+		e = r.Err.Error()
+	}
+	if r.BackupKey != "" {
+		created = strconv.FormatBool(r.BackupCreated)
+	}
+	steps := make([]string, len(r.Steps))
+	for i, s := range r.Steps {
+		steps[i] = string(s)
+	}
+	return []string{
+		r.LocalPath, r.Bucket, r.Key, string(r.Action), r.BackupKey, r.ReplacedKey, r.ReplacedMD5, created,
+		r.UploadedMD5, strings.Join(steps, ";"), r.DDBTable, string(r.DDBAction), r.OldThumbnailState,
+		r.OldThumbnailPath, r.OldUpdatedAt, r.NewThumbnailPath, r.NewUpdatedAt, e,
+	}
+}
+
 func writeReport(w io.Writer, results []Result) error {
 	cw := csv.NewWriter(w)
-	cw.Write([]string{"local_path", "bucket", "key", "action", "backup_key", "ddb_action", "old_thumbnail_path", "new_thumbnail_path", "error"})
+	cw.Write(reportHeader)
 	for _, r := range results {
-		var e string
-		if r.Err != nil {
-			e = r.Err.Error()
-		}
-		cw.Write([]string{r.LocalPath, r.Bucket, r.Key, string(r.Action), r.BackupKey, string(r.DDBAction), r.OldThumbnailPath, r.NewThumbnailPath, e})
+		cw.Write(reportLine(r))
 	}
 	cw.Flush()
 	return cw.Error()
 }
 
-// saveReport writes the report to a timestamped CSV in dir and returns its
-// path.
-func saveReport(dir string, results []Result, dryRun bool, now time.Time) (string, error) {
+// report is a run's CSV report. While the run goes, record appends a line
+// per completed step and flushes it, so a crash loses at most the step in
+// flight. finish replaces the file with one line per row.
+type report struct {
+	path string
+	mu   sync.Mutex
+	f    *os.File
+	w    *csv.Writer
+	err  error // first write error
+}
+
+// openReport creates the timestamped report in dir and writes its header.
+func openReport(dir string, dryRun bool, now time.Time) (*report, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return nil, err
 	}
 	name := "upload_"
 	if dryRun {
 		name += "dryrun_"
 	}
 	p := filepath.Join(dir, name+now.Format("20060102T150405")+".csv")
-	f, err := os.Create(p)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	r := &report{path: p, f: f, w: csv.NewWriter(f)}
+	r.write(reportHeader)
+	if r.err != nil {
+		f.Close()
+		return nil, r.err
+	}
+	return r, nil
+}
+
+func (r *report) write(line []string) {
+	r.w.Write(line)
+	r.w.Flush()
+	if err := r.w.Error(); err != nil && r.err == nil {
+		r.err = err
+	}
+}
+
+// record appends a step line. It is safe for concurrent use.
+func (r *report) record(res Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.write(reportLine(res))
+}
+
+// close closes the report, keeping the step lines as they are. It is for
+// a run that ended early, whose step lines are its only undo log.
+func (r *report) close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.f.Close()
+}
+
+// finish replaces the step lines with results, one line per row, and
+// returns the report's path. The replacement is a rename, so the file
+// holds either the step lines or the final rows. If writing the step
+// lines failed, the file is left as it is and the error returned.
+func (r *report) finish(results []Result) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.f.Close(); err != nil && r.err == nil {
+		r.err = err
+	}
+	if r.err != nil {
+		return r.path, fmt.Errorf("write step lines: %w", r.err)
+	}
+	tmp := r.path + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return r.path, err
 	}
 	if err := writeReport(f, results); err != nil {
 		f.Close()
-		return "", err
+		os.Remove(tmp)
+		return r.path, err
 	}
-	return p, f.Close()
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return r.path, err
+	}
+	return r.path, os.Rename(tmp, r.path)
 }
 
 // summarize counts results by action and by DynamoDB action.

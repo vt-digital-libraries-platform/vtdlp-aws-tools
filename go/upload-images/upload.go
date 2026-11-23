@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -49,8 +50,21 @@ const (
 	// ActionCancelled: the access upload was not attempted because the
 	// preservation upload failed.
 	ActionCancelled Action = "cancelled"
-	// ActionFail: see the result's error.
+	// ActionFail: the file failed before anything was written; see the
+	// result's error. A file that fails part-way through its writes keeps
+	// its intended action, and Steps shows how far it got.
 	ActionFail Action = "fail"
+)
+
+// Step is a write recorded in Result.Steps.
+type Step string
+
+// Steps, in the order they are done.
+const (
+	StepBackup        Step = "backup"
+	StepUpload        Step = "upload"
+	StepDeleteVariant Step = "delete-variant"
+	StepDDB           Step = "ddb"
 )
 
 // Result is one row of the report.
@@ -60,12 +74,46 @@ type Result struct {
 	Key       string
 	Action    Action
 	BackupKey string
+	// ReplacedKey is the existing object that was backed up: Key for
+	// backup-and-replace, the case variant for rename-variant-and-upload.
+	ReplacedKey string
+	// ReplacedMD5 is the hex MD5 of the object at ReplacedKey, which is
+	// also what the backup holds.
+	ReplacedMD5 string
+	// BackupCreated is true if this run made the backup at BackupKey,
+	// false if it reused one from an earlier run.
+	BackupCreated bool
+	// UploadedMD5 is the hex MD5 of the bytes put at Key.
+	UploadedMD5 string
 	// DDBAction, OldThumbnailPath and NewThumbnailPath are set on access
 	// rows whose record was checked.
 	DDBAction        DDBAction
 	OldThumbnailPath string
 	NewThumbnailPath string
-	Err              error
+	// OldThumbnailState is how thumbnail_path was held before: missing,
+	// null or string. OldUpdatedAt is updatedAt before the update.
+	OldThumbnailState string
+	OldUpdatedAt      string
+	// NewUpdatedAt is the updatedAt this run wrote.
+	NewUpdatedAt string
+	DDBTable     string
+	// Steps are the writes completed for this row, in order.
+	Steps []Step
+	Err   error
+}
+
+// stepFunc is called with a snapshot of the row after each completed
+// step. It may be nil.
+type stepFunc func(Result)
+
+// done appends step to r.Steps and reports the new snapshot.
+func (r *Result) done(step Step, record stepFunc) {
+	r.Steps = append(r.Steps, step)
+	if record != nil {
+		snap := *r
+		snap.Steps = slices.Clone(r.Steps)
+		record(snap)
+	}
 }
 
 // localFile is an image selected for upload.
@@ -273,12 +321,26 @@ func (t *target) upload(ctx context.Context, f localFile, key string) error {
 // An existing backup with the same bytes as the object to back up is a
 // backup made by an earlier, interrupted run, and is reused; one with
 // other bytes is never overwritten, and fails the file.
-func (t *target) process(ctx context.Context, f localFile, dryRun bool) Result {
+//
+// record, if not nil, is called after each completed write. A failure
+// before any write sets the action to fail; a failure during the writes
+// keeps the intended action.
+func (t *target) process(ctx context.Context, f localFile, dryRun bool, record stepFunc) Result {
 	key := renderKey(t.KeyTemplate, f.vars)
 	r := Result{LocalPath: f.path, Bucket: t.Bucket, Key: key}
 	fail := func(err error) Result {
 		r.Action, r.Err = ActionFail, err
 		return r
+	}
+	// failKeepingAction is for failures after a write may have happened.
+	failKeepingAction := func(err error) Result {
+		r.Err = err
+		return r
+	}
+	hashFile := func() error {
+		m, err := fileMD5(f.path)
+		r.UploadedMD5 = m
+		return err
 	}
 
 	objs, err := t.list(ctx, dirPrefix(key))
@@ -290,9 +352,13 @@ func (t *target) process(ctx context.Context, f localFile, dryRun bool) Result {
 	case 0:
 		r.Action = ActionUpload
 		if !dryRun {
-			if err := t.upload(ctx, f, key); err != nil {
+			if err := hashFile(); err != nil {
 				return fail(err)
 			}
+			if err := t.upload(ctx, f, key); err != nil {
+				return failKeepingAction(err)
+			}
+			r.done(StepUpload, record)
 		}
 		return r
 	case 1:
@@ -315,6 +381,7 @@ func (t *target) process(ctx context.Context, f localFile, dryRun bool) Result {
 		r.Action = ActionRenameVariant
 	}
 
+	r.ReplacedKey = existing.key
 	r.BackupKey = backupKey(existing.key)
 	needCopy := true
 	switch b := matching(objs, r.BackupKey); len(b) {
@@ -332,22 +399,32 @@ func (t *target) process(ctx context.Context, f localFile, dryRun bool) Result {
 		return fail(fmt.Errorf("%d backups match ignoring case: %s", len(b), keysOf(b)))
 	}
 
+	r.BackupCreated = needCopy
 	if dryRun {
 		return r
+	}
+	if err := hashFile(); err != nil {
+		return fail(err)
+	}
+	if r.ReplacedMD5, err = t.md5Of(ctx, existing); err != nil {
+		return fail(err)
 	}
 	if needCopy {
 		if err := t.backup(ctx, existing.key, r.BackupKey); err != nil {
 			return fail(err)
 		}
+		r.done(StepBackup, record)
 	}
 	if err := t.upload(ctx, f, key); err != nil {
-		return fail(err)
+		return failKeepingAction(err)
 	}
+	r.done(StepUpload, record)
 	if existing.key != key {
 		_, err := t.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(t.Bucket), Key: aws.String(existing.key)})
 		if err != nil {
-			return fail(fmt.Errorf("delete %s after backing it up: %w", existing.key, err))
+			return failKeepingAction(fmt.Errorf("delete %s after backing it up: %w", existing.key, err))
 		}
+		r.done(StepDeleteVariant, record)
 	}
 	return r
 }

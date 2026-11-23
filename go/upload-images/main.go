@@ -64,16 +64,22 @@ func mainErr(ctx context.Context, configPath string, dryRun bool) error {
 		},
 	}
 
+	rep, err := openReport(cfg.OutputDir, dryRun, time.Now())
+	if err != nil {
+		return fmt.Errorf("create report: %w", err)
+	}
+	u.onStep = rep.record
 	results, err := run(ctx, cfg, u, dryRun)
 	if err != nil {
-		return err
+		rep.close()
+		return fmt.Errorf("%w (step lines so far: %s)", err, rep.path)
 	}
-	report, err := saveReport(cfg.OutputDir, results, dryRun, time.Now())
+	path, err := rep.finish(results)
 	if err != nil {
-		return fmt.Errorf("write report: %w", err)
+		return fmt.Errorf("write report %s: %w", path, err)
 	}
 	printSummary(os.Stdout, results, dryRun)
-	fmt.Println("Report:", report)
+	fmt.Println("Report:", path)
 	if n := failures(results); n > 0 {
 		return fmt.Errorf("%d row(s) failed", n)
 	}

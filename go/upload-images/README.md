@@ -102,7 +102,10 @@ Rules for backups:
   hashes it.
 
 Each file succeeds or fails on its own, and nothing is rolled back. A
-failed file is retried on the next run.
+failed file is retried on the next run. A file that fails before
+anything is written shows `fail`. One that fails part-way through its
+writes keeps its intended action (e.g. `rename-variant-and-upload`), and
+`steps_done` shows how far it got.
 
 ## Uploads
 
@@ -128,26 +131,53 @@ A CSV is written to `output_dir`:
 - `upload_<timestamp>.csv` for a normal run
 - `upload_dryrun_<timestamp>.csv` for a dry run
 
+The report is the run's undo log. The file is created when the run
+starts. After each completed step (`backup`, `upload`, `delete-variant`,
+`ddb`), the row's current state is appended and flushed, so a crash or
+kill loses at most the step that was running. In such a file, the
+**last** line for a `local_path` and `bucket` is that row's state. When
+the run finishes, the file is replaced, using a rename, with one sorted
+line per row. If the run stops with an error, the step lines are kept.
+
 There is one row per file and bucket, preservation first, plus one
 `skip-no-match` row for each file that wasn't selected.
 
-Columns: `local_path, bucket, key, action, backup_key, ddb_action,
-old_thumbnail_path, new_thumbnail_path, error`. The `ddb_*` and
-`*_thumbnail_path` columns are filled only on access rows whose record was
-checked. `old_thumbnail_path` is empty when the attribute was missing or
-NULL.
+| Column | Meaning |
+|---|---|
+| `local_path`, `bucket`, `key` | the file and where it goes |
+| `action` | the S3 action; kept on failure, see above |
+| `backup_key` | where the replaced object was backed up |
+| `replaced_key` | the object that was backed up: `key`, or the case variant for `rename-variant-and-upload` |
+| `replaced_md5` | MD5 of the replaced object, which is also what the backup holds |
+| `backup_created` | `true` if this run made the backup, `false` if it reused one from an earlier run |
+| `uploaded_md5` | MD5 of the bytes put at `key` |
+| `steps_done` | completed steps, `;`-separated |
+| `ddb_table` | the DynamoDB table, on rows whose record was checked |
+| `ddb_action` | `update`, `skip-current` or `fail` |
+| `old_thumbnail_state` | `missing`, `null` or `string` |
+| `old_thumbnail_path` | the old value when it was a string |
+| `old_updated_at` | the record's `updatedAt` before the update; empty if it had none |
+| `new_thumbnail_path` | the URL set |
+| `new_updated_at` | the `updatedAt` set |
+| `error` | why the row failed |
+
+The `ddb_*`, `old_*` and `new_thumbnail_path` columns are filled only on
+access rows whose record was checked.
 
 A DynamoDB failure keeps the row's S3 `action` (the upload did happen),
 sets `ddb_action` to `fail` and puts the message in `error`.
 
 The tool prints counts per S3 action and per `ddb_action`, then every row
-with an error. It exits 1 if any row has an error.
+with an error. Failed rows are counted under their intended action. It
+exits 1 if any row has an error.
 
 ## Limitations
 
 - **No CloudFront invalidation.** When `backup-and-replace` overwrites an
   access image at the same key, the URL doesn't change, so the record is
   left alone. CloudFront may serve the old image until its cache expires.
+  The same applies to an access image restored at the same key by a
+  rollback.
 - **Case-insensitive matching covers the file name only.** S3 prefixes are
   case-sensitive, so the folder part of the key has to match exactly.
   `…/3d/X.png` and `…/3D/x.png` are treated as different keys.

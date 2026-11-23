@@ -44,13 +44,43 @@ func amplifyTime(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
+// How thumbnail_path was held before an update.
+const (
+	ThumbMissing = "missing"
+	ThumbNull    = "null"
+	ThumbString  = "string"
+)
+
+// syncResult is what records.sync found and did.
+type syncResult struct {
+	Action DDBAction
+	// OldState is ThumbMissing, ThumbNull or ThumbString; Old is the old
+	// string ("" unless ThumbString). OldUpdatedAt is updatedAt as read.
+	OldState     string
+	Old          string
+	OldUpdatedAt string
+	// NewUpdatedAt is the updatedAt written (or, in a dry run, that
+	// would be).
+	NewUpdatedAt string
+}
+
 // sync sets the thumbnail_path of the one record with identifier to url,
-// unless it already holds it, and returns the action and the value it had
-// ("" if missing). In a dry run it only reads.
+// unless it already holds it, and returns the action and what the record
+// held before. In a dry run it only reads.
 //
 // The write is conditioned on thumbnail_path still holding the value read,
 // so a concurrent change fails instead of being overwritten.
-func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool) (DDBAction, string, error) {
+func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool) (syncResult, error) {
+	res, err := r.syncRecord(ctx, identifier, url, dryRun)
+	if err != nil {
+		res.Action = DDBFail
+	}
+	return res, err
+}
+
+// syncRecord is sync without setting the action to fail on error.
+func (r *records) syncRecord(ctx context.Context, identifier, url string, dryRun bool) (syncResult, error) {
+	var res syncResult
 	var items []map[string]types.AttributeValue
 	p := dynamodb.NewQueryPaginator(r.client, &dynamodb.QueryInput{
 		TableName:                 aws.String(r.table),
@@ -62,49 +92,57 @@ func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool)
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
-			return DDBFail, "", fmt.Errorf("query %s for %s: %w", r.table, identifier, err)
+			return res, fmt.Errorf("query %s for %s: %w", r.table, identifier, err)
 		}
 		items = append(items, page.Items...)
 	}
 	switch len(items) {
 	case 0:
-		return DDBFail, "", fmt.Errorf("no record in %s has identifier %s", r.table, identifier)
+		return res, fmt.Errorf("no record in %s has identifier %s", r.table, identifier)
 	case 1:
 	default:
-		return DDBFail, "", fmt.Errorf("%d records in %s have identifier %s", len(items), r.table, identifier)
+		return res, fmt.Errorf("%d records in %s have identifier %s", len(items), r.table, identifier)
 	}
 	item := items[0]
 	id, ok := item["id"].(*types.AttributeValueMemberS)
 	if !ok {
-		return DDBFail, "", fmt.Errorf("record for %s has no string id", identifier)
+		return res, fmt.Errorf("record for %s has no string id", identifier)
 	}
 
 	names := map[string]string{"#t": "thumbnail_path", "#u": "updatedAt", "#id": "id"}
+	now := amplifyTime(r.now())
 	values := map[string]types.AttributeValue{
 		":new": &types.AttributeValueMemberS{Value: url},
-		":now": &types.AttributeValueMemberS{Value: amplifyTime(r.now())},
+		":now": &types.AttributeValueMemberS{Value: now},
 	}
 	// attribute_exists(id) stops UpdateItem from creating a record that
 	// was deleted after the query.
-	var cond, old string
+	if u, ok := item["updatedAt"].(*types.AttributeValueMemberS); ok {
+		res.OldUpdatedAt = u.Value
+	}
+	var cond string
 	switch v := item["thumbnail_path"].(type) {
 	case nil:
+		res.OldState = ThumbMissing
 		cond = "attribute_exists(#id) AND attribute_not_exists(#t)"
 	case *types.AttributeValueMemberNULL:
+		res.OldState = ThumbNull
 		cond = "attribute_exists(#id) AND attribute_type(#t, :null)"
 		values[":null"] = &types.AttributeValueMemberS{Value: "NULL"}
 	case *types.AttributeValueMemberS:
+		res.OldState, res.Old = ThumbString, v.Value
 		if v.Value == url {
-			return DDBSkipCurrent, v.Value, nil
+			res.Action = DDBSkipCurrent
+			return res, nil
 		}
-		old = v.Value
 		cond = "attribute_exists(#id) AND #t = :old"
 		values[":old"] = v
 	default:
-		return DDBFail, "", fmt.Errorf("record %s: thumbnail_path is not a string", id.Value)
+		return res, fmt.Errorf("record %s: thumbnail_path is not a string", id.Value)
 	}
+	res.Action, res.NewUpdatedAt = DDBUpdate, now
 	if dryRun {
-		return DDBUpdate, old, nil
+		return res, nil
 	}
 	_, err := r.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 aws.String(r.table),
@@ -116,10 +154,10 @@ func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool)
 	})
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
-		return DDBFail, old, fmt.Errorf("record %s changed or was deleted after it was read; not updated", id.Value)
+		return res, fmt.Errorf("record %s changed or was deleted after it was read; not updated", id.Value)
 	}
 	if err != nil {
-		return DDBFail, old, fmt.Errorf("update record %s: %w", id.Value, err)
+		return res, fmt.Errorf("update record %s: %w", id.Value, err)
 	}
-	return DDBUpdate, old, nil
+	return res, nil
 }
