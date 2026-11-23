@@ -284,6 +284,22 @@ func (t *target) backup(ctx context.Context, src, dst string) error {
 	return nil
 }
 
+// backupLanded reports whether key exists and holds the bytes of src.
+// Any error checking counts as no.
+func (t *target) backupLanded(ctx context.Context, src object, key string) bool {
+	objs, err := t.list(ctx, dirPrefix(key))
+	if err != nil {
+		return false
+	}
+	for _, o := range objs {
+		if o.key == key {
+			same, err := t.sameObjects(ctx, src, o)
+			return err == nil && same
+		}
+	}
+	return false
+}
+
 func (t *target) upload(ctx context.Context, f localFile, key string) error {
 	r, err := os.Open(f.path)
 	if err != nil {
@@ -411,7 +427,12 @@ func (t *target) process(ctx context.Context, f localFile, dryRun bool, record s
 	}
 	if needCopy {
 		if err := t.backup(ctx, existing.key, r.BackupKey); err != nil {
-			return fail(err)
+			// The copy may have landed even though the call failed (a
+			// lost response). If it did, it is this run's backup, and
+			// must be recorded so a rollback deletes it.
+			if !t.backupLanded(ctx, existing, r.BackupKey) {
+				return failKeepingAction(err)
+			}
 		}
 		r.done(StepBackup, record)
 	}

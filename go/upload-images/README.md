@@ -102,10 +102,12 @@ Rules for backups:
   hashes it.
 
 Each file succeeds or fails on its own, and nothing is rolled back. A
-failed file is retried on the next run. A file that fails before
-anything is written shows `fail`. One that fails part-way through its
-writes keeps its intended action (e.g. `rename-variant-and-upload`), and
-`steps_done` shows how far it got.
+failed file is retried on the next run. A file that fails while
+checking the bucket shows `fail`. One that fails during its writes keeps
+its intended action (e.g. `rename-variant-and-upload`), and `steps_done`
+shows how far it got. If a backup copy returns an error, the tool checks
+whether the backup landed anyway; if it did, with the right bytes, it is
+recorded as this run's backup and the file carries on.
 
 ## Uploads
 

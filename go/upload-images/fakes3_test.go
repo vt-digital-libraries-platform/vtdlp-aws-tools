@@ -42,6 +42,11 @@ type fakeS3 struct {
 	nextID  int
 	// failPut makes PutObject and CompleteMultipartUpload fail for these keys.
 	failPut map[string]bool
+	// copyThenFail makes CopyObject to these keys write the copy, then
+	// return an error, as when the response is lost.
+	copyThenFail map[string]bool
+	// failCopy makes CopyObject to these keys fail without writing.
+	failCopy map[string]bool
 	// writes counts PutObject, CompleteMultipartUpload, CopyObject and
 	// DeleteObject calls.
 	writes int
@@ -49,7 +54,7 @@ type fakeS3 struct {
 }
 
 func newFakeS3() *fakeS3 {
-	return &fakeS3{objects: map[string]fakeObject{}, uploads: map[string]*fakeUpload{}, failPut: map[string]bool{}}
+	return &fakeS3{objects: map[string]fakeObject{}, uploads: map[string]*fakeUpload{}, failPut: map[string]bool{}, copyThenFail: map[string]bool{}, failCopy: map[string]bool{}}
 }
 
 func apiErr(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }
@@ -170,11 +175,17 @@ func (f *fakeS3) CopyObject(_ context.Context, in *s3.CopyObjectInput, _ ...func
 		return nil, apiErr("NoSuchKey")
 	}
 	dst := aws.ToString(in.Key)
+	if f.failCopy[dst] {
+		return nil, apiErr("InternalError")
+	}
 	if _, exists := f.objects[dst]; exists && aws.ToString(in.IfNoneMatch) == "*" {
 		return nil, apiErr("PreconditionFailed")
 	}
 	// A single-part copy gets the MD5 ETag, whatever the source's was.
 	f.objects[dst] = fakeObject{data: src.data, etag: md5Hex(src.data), contentType: src.contentType}
+	if f.copyThenFail[dst] {
+		return nil, apiErr("RequestTimeout")
+	}
 	return &s3.CopyObjectOutput{}, nil
 }
 

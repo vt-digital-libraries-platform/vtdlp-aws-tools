@@ -787,3 +787,27 @@ func TestReportCloseKeepsStepLines(t *testing.T) {
 		t.Fatalf("rows = %v, want the step line kept", rows)
 	}
 }
+
+func TestBackupCopyLandedDespiteErrorCountsAsCreated(t *testing.T) {
+	fake := newFakeS3()
+	backup := strings.TrimSuffix(keyA, ".png") + "_backup.png"
+	fake.put(keyA, []byte("old"))
+	fake.copyThenFail[backup] = true
+	r, _ := processSteps(t, fake, []byte("new"))
+	if r.Err != nil || !r.BackupCreated || !slices.Equal(r.Steps, []Step{StepBackup, StepUpload}) {
+		t.Fatalf("result = %+v", r)
+	}
+	wantObject(t, fake, keyA, []byte("new"))
+	wantObject(t, fake, backup, []byte("old"))
+}
+
+func TestBackupCopyFailureKeepsIntendedAction(t *testing.T) {
+	fake := newFakeS3()
+	fake.put(keyA, []byte("old"))
+	fake.failCopy[strings.TrimSuffix(keyA, ".png")+"_backup.png"] = true
+	r, steps := processSteps(t, fake, []byte("new"))
+	if r.Action != ActionBackupAndReplace || r.Err == nil || len(r.Steps) != 0 || len(steps) != 0 {
+		t.Fatalf("result = %+v", r)
+	}
+	wantKeys(t, fake, keyA)
+}
