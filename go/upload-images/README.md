@@ -34,7 +34,8 @@ Each file goes through three steps, in order:
    when it was `skip-identical`, so a re-run repairs a stale record.
 
 If the access upload fails after the preservation upload succeeded, the
-buckets differ until the next run. Nothing is rolled back. Re-running
+buckets differ until the next run. Nothing is rolled back automatically
+(see [Rollback](#rollback) to undo a run by hand). Re-running
 fixes it: the preservation upload comes back `skip-identical`, and the
 access upload and DynamoDB update are retried.
 
@@ -155,6 +156,7 @@ There is one row per file and bucket, preservation first, plus one
 | `uploaded_md5` | MD5 of the bytes put at `key` |
 | `steps_done` | completed steps, `;`-separated |
 | `ddb_table` | the DynamoDB table, on rows whose record was checked |
+| `ddb_record_id` | the record's `id`, once it was found |
 | `ddb_action` | `update`, `skip-current` or `fail` |
 | `old_thumbnail_state` | `missing`, `null` or `string` |
 | `old_thumbnail_path` | the old value when it was a string |
@@ -172,6 +174,80 @@ sets `ddb_action` to `fail` and puts the message in `error`.
 The tool prints counts per S3 action and per `ddb_action`, then every row
 with an error. Failed rows are counted under their intended action. It
 exits 1 if any row has an error.
+
+## Rollback
+
+```
+./upload-images -config config.yaml -rollback output/upload_<ts>.csv -dry-run   # check first
+./upload-images -config config.yaml -rollback output/upload_<ts>.csv
+```
+
+This undoes one run: the preservation bucket, the access bucket and the
+records it touched go back to how they were before it. The run's report
+is the undo log. The preservation bucket isn't versioned and the table
+has no point-in-time recovery, so the report is the only record of what
+to undo. A report left by a killed run works too, since its last line
+for each row shows how far that row got.
+
+The bucket and table names come from the config. Rollback refuses:
+
+- dry-run reports
+- reports from before the report recorded what rollback needs (no
+  `steps_done`, `replaced_md5`, `ddb_record_id` and so on)
+- reports whose buckets or table aren't the config's
+
+### What is undone
+
+Each file is undone in the reverse of forward order: **the record, then
+the access object, then the preservation object**. If one of these fails,
+the file's later ones are `cancelled`, so a record never points at a
+missing object. Only the steps in `steps_done` are undone.
+
+| Forward action | Rollback |
+|---|---|
+| `upload` | delete `key` |
+| `backup-and-replace` | copy the backup back to `key`; delete the backup if this run made it |
+| `rename-variant-and-upload` | copy the backup back to `replaced_key`, delete `key`, delete the backup if this run made it |
+| anything else | nothing |
+
+The record's `thumbnail_path` is put back exactly: removed if it was
+missing, NULL if it was NULL, the old string otherwise. `updatedAt` is
+set back to `old_updated_at`, or removed if that is empty. A record is
+rolled back if its `ddb` step completed. It is also rolled back if its
+`UpdateItem` was sent but returned an error (`ddb_action=fail` with a
+`new_updated_at`); if that write never landed, the row shows `nothing`.
+
+### Drift
+
+Before writing, rollback reads each object and the record, and checks
+that they still hold what the run left there: `uploaded_md5` at `key`,
+`replaced_md5` in the backup, and the `thumbnail_path` and `updatedAt`
+the run wrote. If one doesn't, because something changed it since, the
+row fails and nothing there is overwritten. The record update is also
+conditioned on those values.
+
+If several runs need undoing, roll back the newest first. Drift checks
+refuse anything a later run changed.
+
+### Re-running
+
+An interrupted rollback can be run again. Rows it already undid show
+`skip-already-reverted`: an uploaded key that is gone, a key that holds
+the replaced bytes again, a record that holds its old values.
+
+### Running it
+
+- `-dry-run` makes only the read calls and reports the planned actions.
+- A live run first prints the planned counts and asks for `y`. `-yes`
+  skips the question.
+- The report goes to `output_dir` as `rollback_<timestamp>.csv`
+  (`rollback_dryrun_<timestamp>.csv` for a dry run), with columns
+  `local_path, bucket, key, forward_action, s3_rollback, s3_writes,
+  ddb_rollback, error`. `s3_rollback` and `ddb_rollback` are `revert`,
+  `skip-already-reverted`, `nothing`, `cancelled` or `fail`. `s3_writes`
+  lists the writes done (or planned).
+- Counts and failing rows are printed. It exits 1 if any row failed.
+- Files are rolled back by `concurrency` goroutines, one file per job.
 
 ## Limitations
 

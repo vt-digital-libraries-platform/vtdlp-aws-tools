@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -13,17 +15,19 @@ import (
 
 // fakeDDB is an in-memory, single-table ddbAPI holding records keyed by
 // "id". Query matches the ":i" value against "identifier" and returns
-// every attribute in one page. UpdateItem evaluates the condition forms
-// records.sync writes: the record must exist, and thumbnail_path must
-// equal ":old", be NULL when ":null" is given, or else be absent.
+// every attribute in one page.
 type fakeDDB struct {
 	mu    sync.Mutex
 	items map[string]map[string]types.AttributeValue
 	// beforeUpdate, if set, runs inside UpdateItem before the condition
 	// is checked, to simulate a concurrent change.
 	beforeUpdate func(items map[string]map[string]types.AttributeValue)
-	queries      int
-	updates      int
+	// failAfterUpdate makes UpdateItem apply the update, then return an
+	// error, as when the response is lost.
+	failAfterUpdate bool
+	queries         int
+	updates         int
+	gets            int
 }
 
 func newFakeDDB() *fakeDDB {
@@ -76,6 +80,22 @@ func (f *fakeDDB) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*d
 	return out, nil
 }
 
+func (f *fakeDDB) GetItem(_ context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gets++
+	id := in.Key["id"].(*types.AttributeValueMemberS).Value
+	item, ok := f.items[id]
+	if !ok {
+		return &dynamodb.GetItemOutput{}, nil
+	}
+	return &dynamodb.GetItemOutput{Item: maps.Clone(item)}, nil
+}
+
+// UpdateItem evaluates ConditionExpression as clauses joined by AND, each
+// one of attribute_exists(n), attribute_not_exists(n),
+// attribute_type(n, :v) or n = :v, and UpdateExpression as
+// "SET n = :v, ... REMOVE n, ...".
 func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -83,33 +103,61 @@ func (f *fakeDDB) UpdateItem(_ context.Context, in *dynamodb.UpdateItemInput, _ 
 	if f.beforeUpdate != nil {
 		f.beforeUpdate(f.items)
 	}
-	if !strings.Contains(aws.ToString(in.ConditionExpression), "attribute_exists(#id)") {
+	cond := aws.ToString(in.ConditionExpression)
+	if !strings.Contains(cond, "attribute_exists(#id)") {
 		return nil, fmt.Errorf("fake: condition doesn't require the record to exist")
 	}
-	failed := &types.ConditionalCheckFailedException{Message: aws.String("The conditional request failed")}
+	name := func(n string) string { return in.ExpressionAttributeNames[strings.TrimSpace(n)] }
+	val := func(v string) types.AttributeValue { return in.ExpressionAttributeValues[strings.TrimSpace(v)] }
 	id := in.Key["id"].(*types.AttributeValueMemberS).Value
-	item, ok := f.items[id]
-	if !ok {
-		return nil, failed
+	item := f.items[id] // nil if missing
+	for _, c := range strings.Split(cond, " AND ") {
+		c = strings.TrimSpace(c)
+		var ok bool
+		switch {
+		case strings.HasPrefix(c, "attribute_exists("):
+			_, ok = item[name(strings.TrimSuffix(strings.TrimPrefix(c, "attribute_exists("), ")"))]
+		case strings.HasPrefix(c, "attribute_not_exists("):
+			_, has := item[name(strings.TrimSuffix(strings.TrimPrefix(c, "attribute_not_exists("), ")"))]
+			ok = !has
+		case strings.HasPrefix(c, "attribute_type("):
+			n, v, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(c, "attribute_type("), ")"), ",")
+			want := val(v).(*types.AttributeValueMemberS).Value
+			switch item[name(n)].(type) {
+			case *types.AttributeValueMemberNULL:
+				ok = want == "NULL"
+			case *types.AttributeValueMemberS:
+				ok = want == "S"
+			}
+		default:
+			n, v, found := strings.Cut(c, " = ")
+			if !found {
+				return nil, fmt.Errorf("fake: can't evaluate %q", c)
+			}
+			ok = reflect.DeepEqual(item[name(n)], val(v))
+		}
+		if !ok {
+			return nil, &types.ConditionalCheckFailedException{Message: aws.String("The conditional request failed")}
+		}
 	}
-	cur := item["thumbnail_path"]
-	vals := in.ExpressionAttributeValues
-	switch {
-	case vals[":old"] != nil:
-		c, ok := cur.(*types.AttributeValueMemberS)
-		if !ok || c.Value != vals[":old"].(*types.AttributeValueMemberS).Value {
-			return nil, failed
-		}
-	case vals[":null"] != nil:
-		if _, ok := cur.(*types.AttributeValueMemberNULL); !ok {
-			return nil, failed
-		}
-	default:
-		if cur != nil {
-			return nil, failed
+	upd := aws.ToString(in.UpdateExpression)
+	set, remove := upd, ""
+	if i := strings.Index(upd, "REMOVE "); i >= 0 {
+		set, remove = upd[:i], upd[i+len("REMOVE "):]
+	}
+	if set = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(set), "SET ")); set != "" {
+		for _, a := range strings.Split(set, ",") {
+			n, v, _ := strings.Cut(a, " = ")
+			item[name(n)] = val(v)
 		}
 	}
-	item["thumbnail_path"] = vals[":new"]
-	item["updatedAt"] = vals[":now"]
+	if remove = strings.TrimSpace(remove); remove != "" {
+		for _, n := range strings.Split(remove, ",") {
+			delete(item, name(n))
+		}
+	}
+	if f.failAfterUpdate {
+		return nil, fmt.Errorf("fake: response lost")
+	}
 	return &dynamodb.UpdateItemOutput{}, nil
 }

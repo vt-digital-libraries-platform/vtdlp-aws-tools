@@ -15,6 +15,7 @@ import (
 type ddbAPI interface {
 	dynamodb.QueryAPIClient
 	UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+	GetItem(context.Context, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
 }
 
 // DDBAction is what was (or, in a dry run, would be) done to a record's
@@ -54,6 +55,8 @@ const (
 // syncResult is what records.sync found and did.
 type syncResult struct {
 	Action DDBAction
+	// RecordID is the record's id, once it was found.
+	RecordID string
 	// OldState is ThumbMissing, ThumbNull or ThumbString; Old is the old
 	// string ("" unless ThumbString). OldUpdatedAt is updatedAt as read.
 	OldState     string
@@ -108,6 +111,7 @@ func (r *records) syncRecord(ctx context.Context, identifier, url string, dryRun
 	if !ok {
 		return res, fmt.Errorf("record for %s has no string id", identifier)
 	}
+	res.RecordID = id.Value
 
 	names := map[string]string{"#t": "thumbnail_path", "#u": "updatedAt", "#id": "id"}
 	now := amplifyTime(r.now())

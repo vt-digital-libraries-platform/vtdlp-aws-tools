@@ -383,10 +383,10 @@ func TestRunUploadsBothAndUpdatesRecord(t *testing.T) {
 	backup := strings.TrimSuffix(keyB, ".png") + "_backup.png"
 	imgMD5 := md5Hex([]byte("img"))
 	want := []string{
-		"VTEC000004385_thumbnail.png|pres|" + keyA + "|upload|||||" + imgMD5 + "|upload||||||||",
+		"VTEC000004385_thumbnail.png|pres|" + keyA + "|upload|||||" + imgMD5 + "|upload|||||||||",
 		"VTEC000004385_thumbnail.png|acc|" + keyB + "|backup-and-replace|" + backup + "|" + keyB + "|" + md5Hex([]byte("older")) + "|true|" + imgMD5 +
-			"|backup;upload;ddb|Archive|update|string|" + old + "||" + wantURL + "|2026-11-23T15:04:05.123Z|",
-		"fetch.log|||skip-no-match||||||||||||||",
+			"|backup;upload;ddb|Archive|rec1|update|string|" + old + "||" + wantURL + "|2026-11-23T15:04:05.123Z|",
+		"fetch.log|||skip-no-match|||||||||||||||",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("report rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -692,7 +692,7 @@ func TestRunRecordsDDBStepAndOldState(t *testing.T) {
 			var lines []Result
 			p.u.onStep = func(r Result) { mu.Lock(); lines = append(lines, r); mu.Unlock() }
 			_, acc := p.run(t, false)
-			if acc.Err != nil || acc.OldThumbnailState != tc.state || acc.OldUpdatedAt != "2026-01-02T03:04:05.000Z" || acc.NewUpdatedAt != "2026-11-23T15:04:05.123Z" || acc.DDBTable != "Archive" {
+			if acc.Err != nil || acc.OldThumbnailState != tc.state || acc.OldUpdatedAt != "2026-01-02T03:04:05.000Z" || acc.NewUpdatedAt != "2026-11-23T15:04:05.123Z" || acc.DDBTable != "Archive" || acc.DDBRecordID != "rec1" {
 				t.Fatalf("access = %+v", acc)
 			}
 			if !slices.Equal(acc.Steps, []Step{StepUpload, StepDDB}) {

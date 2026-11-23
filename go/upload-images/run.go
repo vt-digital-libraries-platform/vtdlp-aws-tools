@@ -97,7 +97,7 @@ func (u *uploader) processFile(ctx context.Context, f localFile, dryRun bool) (p
 	acc.DDBTable = u.records.table
 	res, err := u.records.sync(ctx, f.vars["identifier"], acc.NewThumbnailPath, dryRun)
 	acc.DDBAction, acc.OldThumbnailState, acc.OldThumbnailPath = res.Action, res.OldState, res.Old
-	acc.OldUpdatedAt, acc.NewUpdatedAt = res.OldUpdatedAt, res.NewUpdatedAt
+	acc.OldUpdatedAt, acc.NewUpdatedAt, acc.DDBRecordID = res.OldUpdatedAt, res.NewUpdatedAt, res.RecordID
 	if err != nil {
 		acc.Err = err
 		return pres, acc
@@ -144,7 +144,7 @@ func run(ctx context.Context, cfg *Config, u *uploader, dryRun bool) ([]Result, 
 // completed step, so the last line for a row is its latest state.
 var reportHeader = []string{
 	"local_path", "bucket", "key", "action", "backup_key", "replaced_key", "replaced_md5", "backup_created",
-	"uploaded_md5", "steps_done", "ddb_table", "ddb_action", "old_thumbnail_state",
+	"uploaded_md5", "steps_done", "ddb_table", "ddb_record_id", "ddb_action", "old_thumbnail_state",
 	"old_thumbnail_path", "old_updated_at", "new_thumbnail_path", "new_updated_at", "error",
 }
 
@@ -162,7 +162,7 @@ func reportLine(r Result) []string {
 	}
 	return []string{
 		r.LocalPath, r.Bucket, r.Key, string(r.Action), r.BackupKey, r.ReplacedKey, r.ReplacedMD5, created,
-		r.UploadedMD5, strings.Join(steps, ";"), r.DDBTable, string(r.DDBAction), r.OldThumbnailState,
+		r.UploadedMD5, strings.Join(steps, ";"), r.DDBTable, r.DDBRecordID, string(r.DDBAction), r.OldThumbnailState,
 		r.OldThumbnailPath, r.OldUpdatedAt, r.NewThumbnailPath, r.NewUpdatedAt, e,
 	}
 }

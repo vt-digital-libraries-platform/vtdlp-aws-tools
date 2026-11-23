@@ -97,6 +97,7 @@ type Result struct {
 	// NewUpdatedAt is the updatedAt this run wrote.
 	NewUpdatedAt string
 	DDBTable     string
+	DDBRecordID  string
 	// Steps are the writes completed for this row, in order.
 	Steps []Step
 	Err   error
