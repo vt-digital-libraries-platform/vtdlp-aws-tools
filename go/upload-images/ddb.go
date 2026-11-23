@@ -72,9 +72,10 @@ type syncResult struct {
 // held before. In a dry run it only reads.
 //
 // The write is conditioned on thumbnail_path still holding the value read,
-// so a concurrent change fails instead of being overwritten.
-func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool) (syncResult, error) {
-	res, err := r.syncRecord(ctx, identifier, url, dryRun)
+// so a concurrent change fails instead of being overwritten. beforeWrite,
+// if not nil, is called with the planned update just before it is sent.
+func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool, beforeWrite func(syncResult)) (syncResult, error) {
+	res, err := r.syncRecord(ctx, identifier, url, dryRun, beforeWrite)
 	if err != nil {
 		res.Action = DDBFail
 	}
@@ -82,7 +83,7 @@ func (r *records) sync(ctx context.Context, identifier, url string, dryRun bool)
 }
 
 // syncRecord is sync without setting the action to fail on error.
-func (r *records) syncRecord(ctx context.Context, identifier, url string, dryRun bool) (syncResult, error) {
+func (r *records) syncRecord(ctx context.Context, identifier, url string, dryRun bool, beforeWrite func(syncResult)) (syncResult, error) {
 	var res syncResult
 	var items []map[string]types.AttributeValue
 	p := dynamodb.NewQueryPaginator(r.client, &dynamodb.QueryInput{
@@ -147,6 +148,9 @@ func (r *records) syncRecord(ctx context.Context, identifier, url string, dryRun
 	res.Action, res.NewUpdatedAt = DDBUpdate, now
 	if dryRun {
 		return res, nil
+	}
+	if beforeWrite != nil {
+		beforeWrite(res)
 	}
 	_, err := r.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 aws.String(r.table),

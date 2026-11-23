@@ -137,8 +137,12 @@ A CSV is written to `output_dir`:
 The report is the run's undo log. The file is created when the run
 starts. After each completed step (`backup`, `upload`, `delete-variant`,
 `ddb`), the row's current state is appended and flushed, so a crash or
-kill loses at most the step that was running. In such a file, the
-**last** line for a `local_path` and `bucket` is that row's state. When
+kill loses at most the step that was running. A line is also written
+just before a row's first S3 write and just before its record update,
+with `steps_done` as it stands; it carries the MD5s, record id and
+`new_updated_at` that rollback needs, so a write whose step line was
+lost can still be undone. In such a file, the **last** line for a
+`local_path` and `bucket` is that row's state. When
 the run finishes, the file is replaced, using a rename, with one sorted
 line per row. If the run stops with an error, the step lines are kept.
 
@@ -195,35 +199,50 @@ The bucket and table names come from the config. Rollback refuses:
 - reports from before the report recorded what rollback needs (no
   `steps_done`, `replaced_md5`, `ddb_record_id` and so on)
 - reports whose buckets or table aren't the config's
+- configs whose preservation and access buckets are the same
+
+A malformed last line (one being written when the run was killed) is
+ignored.
 
 ### What is undone
 
 Each file is undone in the reverse of forward order: **the record, then
 the access object, then the preservation object**. If one of these fails,
 the file's later ones are `cancelled`, so a record never points at a
-missing object. Only the steps in `steps_done` are undone.
+missing object.
+
+Rollback goes by what the objects hold now, not only by `steps_done`, so
+a write that landed but whose step line was lost is undone too:
 
 | Forward action | Rollback |
 |---|---|
-| `upload` | delete `key` |
-| `backup-and-replace` | copy the backup back to `key`; delete the backup if this run made it |
-| `rename-variant-and-upload` | copy the backup back to `replaced_key`, delete `key`, delete the backup if this run made it |
+| `upload` | delete `key` if it holds the uploaded bytes |
+| `backup-and-replace` | if `key` holds the uploaded bytes, copy the backup back to it |
+| `rename-variant-and-upload` | if `replaced_key` is gone, copy the backup back to it; delete `key` if it holds the uploaded bytes |
 | anything else | nothing |
+
+A backup is deleted only if this run made it (`backup_created`) and the
+original is back in place, so it is never the last copy.
 
 The record's `thumbnail_path` is put back exactly: removed if it was
 missing, NULL if it was NULL, the old string otherwise. `updatedAt` is
 set back to `old_updated_at`, or removed if that is empty. A record is
-rolled back if its `ddb` step completed. It is also rolled back if its
-`UpdateItem` was sent but returned an error (`ddb_action=fail` with a
-`new_updated_at`); if that write never landed, the row shows `nothing`.
+rolled back if it holds the `thumbnail_path` and `updatedAt` the run
+wrote, whether or not the `ddb` step line was written. If it holds the
+old values and the `ddb` step was recorded, it shows
+`skip-already-reverted`; if it was not recorded, the write never landed
+and the row shows `nothing`.
 
 ### Drift
 
 Before writing, rollback reads each object and the record, and checks
-that they still hold what the run left there: `uploaded_md5` at `key`,
-`replaced_md5` in the backup, and the `thumbnail_path` and `updatedAt`
-the run wrote. If one doesn't, because something changed it since, the
-row fails and nothing there is overwritten. The record update is also
+that each holds either what the run left there or what was there before
+it: `uploaded_md5` or `replaced_md5` at the keys, `replaced_md5` in the
+backup, and for the record the `thumbnail_path` and `updatedAt` the run
+wrote or the ones it replaced. If one holds anything else, because
+something changed it since, the row fails and nothing there is
+overwritten. Deletes are not conditional, so a change in the moment
+between the check and the delete is not caught. The record update is also
 conditioned on those values.
 
 If several runs need undoing, roll back the newest first. Drift checks

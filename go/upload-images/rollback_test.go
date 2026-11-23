@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
@@ -271,7 +272,7 @@ func TestRollbackRevertsUpdateWhoseResponseWasLost(t *testing.T) {
 	p.wantState(t, before)
 }
 
-func TestRollbackSkipsUpdateThatNeverLanded(t *testing.T) {
+func TestRollbackUpdateThatNeverLandedIsDrift(t *testing.T) {
 	p := newPipeline(t, []byte("img"))
 	withRecord(p, "https://cdn.example.net/old")
 	p.ddb.beforeUpdate = func(items map[string]map[string]types.AttributeValue) {
@@ -280,12 +281,96 @@ func TestRollbackSkipsUpdateThatNeverLanded(t *testing.T) {
 	pres, acc := p.run(t, false)
 	p.ddb.beforeUpdate = nil
 	rp, ra := p.rollback(t, pres, acc, false)
-	if ra.DDB != RollbackNothing || ra.S3 != RollbackRevert || rp.S3 != RollbackRevert || ra.Err != nil {
+	if ra.DDB != RollbackFail || !errors.Is(ra.Err, errDrift) || ra.S3 != RollbackCancelled || rp.S3 != RollbackCancelled {
 		t.Fatalf("rollback = %+v / %+v", rp, ra)
 	}
 	if got, _ := p.ddb.attr("rec1", "thumbnail_path"); got != "someone else" {
 		t.Errorf("thumbnail_path = %q", got)
 	}
+}
+
+func TestRollbackUpdateThatNeverLandedHoldingOldValuesIsNothing(t *testing.T) {
+	p := newPipeline(t, []byte("img"))
+	withRecord(p, "https://cdn.example.net/old")
+	before := p.snapshot()
+	p.ddb.beforeUpdate = func(items map[string]map[string]types.AttributeValue) { delete(items, "rec1") }
+	pres, acc := p.run(t, false)
+	p.ddb.beforeUpdate = nil
+	p.ddb.items = before.items // the record is back, unchanged
+	rp, ra := p.rollback(t, pres, acc, false)
+	if ra.DDB != RollbackNothing || ra.S3 != RollbackRevert || rp.S3 != RollbackRevert || ra.Err != nil {
+		t.Fatalf("rollback = %+v / %+v", rp, ra)
+	}
+}
+
+// TestRollbackUndoesUnrecordedWrites covers a write that landed but whose
+// step line was lost (a crash, or an error after the write landed): the
+// report's last line is the one before it.
+func TestRollbackUndoesUnrecordedWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(p *pipeline)
+		// trim returns the rows as the report's last lines would hold them.
+		trim func(pres, acc Result) (Result, Result)
+	}{
+		{"upload before its first step line", func(p *pipeline) {}, func(pres, acc Result) (Result, Result) {
+			pres.Steps, acc.Steps = nil, nil
+			acc.DDBAction = DDBUpdate
+			return pres, acc
+		}},
+		{"replace: upload after backup", func(p *pipeline) {
+			p.pres.put(keyA, []byte("old-a"))
+		}, func(pres, acc Result) (Result, Result) {
+			pres.Steps = []Step{StepBackup}
+			return pres, acc
+		}},
+		{"rename: variant delete after upload", func(p *pipeline) {
+			p.pres.put(strings.Replace(keyA, "thumbnail", "Thumbnail", 1), []byte("old-a"))
+		}, func(pres, acc Result) (Result, Result) {
+			pres.Steps = []Step{StepBackup, StepUpload}
+			return pres, acc
+		}},
+		{"record update before its step line", func(p *pipeline) {}, func(pres, acc Result) (Result, Result) {
+			acc.Steps = []Step{StepUpload}
+			return pres, acc
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPipeline(t, []byte("img"))
+			tc.setup(p)
+			withRecord(p, "https://cdn.example.net/old")
+			before := p.snapshot()
+			var mu sync.Mutex
+			last := map[string]Result{}
+			p.u.onStep = func(r Result) { mu.Lock(); last[r.Bucket] = r; mu.Unlock() }
+			pres, acc := p.run(t, false)
+			if pres.Err != nil || acc.Err != nil {
+				t.Fatalf("forward: %v / %v", pres.Err, acc.Err)
+			}
+			pres, acc = tc.trim(pres, acc)
+			rp, ra := p.rollback(t, pres, acc, false)
+			if rp.Err != nil || ra.Err != nil || rp.S3 != RollbackRevert || ra.DDB != RollbackRevert {
+				t.Fatalf("rollback = %+v / %+v", rp, ra)
+			}
+			p.wantState(t, before)
+		})
+	}
+}
+
+func TestRollbackKeepsBackupWhenOriginalIsGone(t *testing.T) {
+	// Someone deleted the key after the run: the backup is the only copy
+	// of the original, so it must not be deleted.
+	p := newPipeline(t, []byte("img"))
+	p.pres.put(keyA, []byte("old-a"))
+	withRecord(p, nil)
+	pres, acc := p.run(t, false)
+	backup := strings.TrimSuffix(keyA, ".png") + "_backup.png"
+	delete(p.pres.objects, keyA)
+	rp, _ := p.rollback(t, pres, acc, false)
+	if rp.S3 != RollbackFail || !errors.Is(rp.Err, errDrift) {
+		t.Fatalf("rollback = %+v", rp)
+	}
+	wantObject(t, p.pres, backup, []byte("old-a"))
 }
 
 func TestRollbackFromReportRoundTrip(t *testing.T) {
@@ -342,4 +427,55 @@ func TestRollbackFromReportRoundTrip(t *testing.T) {
 	if want := []string{"local_path", "bucket", "key", "forward_action", "s3_rollback", "s3_writes", "ddb_rollback", "error"}; !slices.Equal(got[0], want) || len(got) != 6 {
 		t.Errorf("rollback report = %v", got)
 	}
+}
+
+func TestReadReportRefusesSharedBucket(t *testing.T) {
+	cfg := validConfig()
+	cfg.Access.Bucket = cfg.Preservation.Bucket
+	path := writeReportLines(t, t.TempDir(), false, Result{LocalPath: "a", Bucket: "pres", Action: ActionUpload})
+	if _, err := readReport(path, cfg); err == nil || !strings.Contains(err.Error(), "same bucket") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReadReportIgnoresTornLastLine(t *testing.T) {
+	path := writeReportLines(t, t.TempDir(), false,
+		Result{LocalPath: "a.png", Bucket: "pres", Key: "k", Action: ActionUpload, UploadedMD5: "m", Steps: []Step{StepUpload}})
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`b.png,acc,"k2,upl`) // killed mid-write
+	f.Close()
+	rows, err := readReport(path, validConfig())
+	if err != nil || len(rows) != 1 || rows[0].LocalPath != "a.png" {
+		t.Fatalf("rows = %+v, err = %v", rows, err)
+	}
+}
+
+func TestRollbackDryRunRefusesWhatLiveWould(t *testing.T) {
+	p := newPipeline(t, []byte("img"))
+	withRecord(p, "https://cdn.example.net/old")
+	pres, acc := p.run(t, false)
+	acc.OldThumbnailState = "garbled"
+	_, ra := p.rollback(t, pres, acc, true)
+	if ra.DDB != RollbackFail {
+		t.Fatalf("dry-run rollback = %+v", ra)
+	}
+}
+
+func TestMainRollbackDeclinedWritesNothing(t *testing.T) {
+	p := newPipeline(t, []byte("img"))
+	withRecord(p, "https://cdn.example.net/old")
+	rep, _ := openReport(p.cfg.OutputDir, false, testNow)
+	p.u.onStep = rep.record
+	results, _ := run(context.Background(), p.cfg, p.u, false)
+	path, _ := rep.finish(results)
+	after := p.snapshot()
+	var out strings.Builder
+	err := mainRollback(context.Background(), p.cfg, p.rollbacker(), path, false, false, strings.NewReader("n\n"), &out)
+	if err != nil || !strings.Contains(out.String(), "Not rolled back") || !strings.Contains(out.String(), "revert") {
+		t.Fatalf("err = %v, output:\n%s", err, out.String())
+	}
+	p.wantState(t, after)
 }

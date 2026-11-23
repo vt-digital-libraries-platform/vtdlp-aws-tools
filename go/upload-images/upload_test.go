@@ -636,7 +636,7 @@ func TestRenameVariantRecordsEachStep(t *testing.T) {
 	if r.Err != nil {
 		t.Fatal(r.Err)
 	}
-	if got, want := stepsOf(steps), []string{"backup", "backup;upload", "backup;upload;delete-variant"}; !slices.Equal(got, want) {
+	if got, want := stepsOf(steps), []string{"", "backup", "backup;upload", "backup;upload;delete-variant"}; !slices.Equal(got, want) {
 		t.Fatalf("steps = %v, want %v", got, want)
 	}
 	last := steps[len(steps)-1]
@@ -656,8 +656,8 @@ func TestReusedBackupIsNotCreated(t *testing.T) {
 	if r.Err != nil || r.BackupCreated || r.ReplacedKey != keyA || r.ReplacedMD5 != md5Hex([]byte("old")) {
 		t.Fatalf("result = %+v", r)
 	}
-	if got := stepsOf(steps); !slices.Equal(got, []string{"upload"}) {
-		t.Fatalf("steps = %v, want only upload", got)
+	if got := stepsOf(steps); !slices.Equal(got, []string{"", "upload"}) {
+		t.Fatalf("steps = %v, want the planned line, then upload", got)
 	}
 }
 
@@ -669,7 +669,7 @@ func TestFailedStepKeepsIntendedAction(t *testing.T) {
 	if r.Action != ActionBackupAndReplace || r.Err == nil || !slices.Equal(r.Steps, []Step{StepBackup}) {
 		t.Fatalf("result = %+v", r)
 	}
-	if len(steps) != 1 {
+	if len(steps) != 2 {
 		t.Fatalf("steps = %v", stepsOf(steps))
 	}
 }
@@ -806,7 +806,8 @@ func TestBackupCopyFailureKeepsIntendedAction(t *testing.T) {
 	fake.put(keyA, []byte("old"))
 	fake.failCopy[strings.TrimSuffix(keyA, ".png")+"_backup.png"] = true
 	r, steps := processSteps(t, fake, []byte("new"))
-	if r.Action != ActionBackupAndReplace || r.Err == nil || len(r.Steps) != 0 || len(steps) != 0 {
+	// Only the planned line, written before the copy was tried.
+	if r.Action != ActionBackupAndReplace || r.Err == nil || len(r.Steps) != 0 || len(steps) != 1 || steps[0].ReplacedMD5 == "" {
 		t.Fatalf("result = %+v", r)
 	}
 	wantKeys(t, fake, keyA)

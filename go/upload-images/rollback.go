@@ -34,6 +34,10 @@ func readReport(path string, cfg *Config) ([]Result, error) {
 	if strings.HasPrefix(filepath.Base(path), "upload_dryrun_") {
 		return nil, fmt.Errorf("%s is a dry-run report; a dry run changed nothing", path)
 	}
+	if cfg.Preservation.Bucket == cfg.Access.Bucket {
+		// Rows are told apart by bucket.
+		return nil, fmt.Errorf("preservation and access are the same bucket, %s; rollback needs them apart", cfg.Access.Bucket)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -57,7 +61,7 @@ func readReport(path string, cfg *Config) ([]Result, error) {
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("%s is an old-format report (no %s); it can't be rolled back", path, strings.Join(missing, ", "))
 	}
-	lines, err := cr.ReadAll()
+	lines, err := readLines(cr)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -111,6 +115,27 @@ func readReport(path string, cfg *Config) ([]Result, error) {
 		}
 	}
 	return rows, nil
+}
+
+// readLines reads the remaining CSV lines. A malformed last line is
+// dropped: it is a line the run was writing when it was killed, so its
+// step is the one in flight, which rollback's checks cover. A malformed
+// line anywhere else is an error.
+func readLines(cr *csv.Reader) ([][]string, error) {
+	var lines [][]string
+	for {
+		line, err := cr.Read()
+		if err == io.EOF {
+			return lines, nil
+		}
+		if err != nil {
+			if _, next := cr.Read(); next == io.EOF {
+				return lines, nil
+			}
+			return nil, err
+		}
+		lines = append(lines, line)
+	}
 }
 
 // RollbackAction is what rollback did (or, in a dry run, would do) to
@@ -198,13 +223,10 @@ func newRollbackResult(r *Result) RollbackResult {
 	return RollbackResult{LocalPath: r.LocalPath, Bucket: r.Bucket, Key: r.Key, ForwardAction: r.Action}
 }
 
-// ddbToUndo reports whether the forward run wrote r's record, or may have:
-// an UpdateItem that was sent but returned an error records new_updated_at.
+// ddbToUndo reports whether the forward run may have written r's record:
+// new_updated_at is recorded just before an UpdateItem is sent.
 func ddbToUndo(r *Result) bool {
-	if r.DDBRecordID == "" {
-		return false
-	}
-	return slices.Contains(r.Steps, StepDDB) || (r.DDBAction == DDBFail && r.NewUpdatedAt != "")
+	return r.DDBRecordID != "" && r.NewUpdatedAt != ""
 }
 
 // head returns the object at key, and whether there is one.
@@ -220,24 +242,24 @@ func (t *target) head(ctx context.Context, key string) (object, bool, error) {
 	return object{key: key, size: aws.ToInt64(out.ContentLength), etag: strings.Trim(aws.ToString(out.ETag), `"`)}, true, nil
 }
 
-// state is an object as rollback found it: missing, or present with an
-// MD5.
-type state struct {
+// objectState is an object as rollback found it: missing, or present
+// with an MD5.
+type objectState struct {
 	obj    object
 	exists bool
 	md5    string
 }
 
-func (t *target) state(ctx context.Context, key string) (state, error) {
+func (t *target) objectState(ctx context.Context, key string) (objectState, error) {
 	o, ok, err := t.head(ctx, key)
 	if err != nil || !ok {
-		return state{}, err
+		return objectState{}, err
 	}
 	m, err := t.md5Of(ctx, o)
 	if err != nil {
-		return state{}, err
+		return objectState{}, err
 	}
-	return state{obj: o, exists: true, md5: m}, nil
+	return objectState{obj: o, exists: true, md5: m}, nil
 }
 
 // s3Write is one rollback write.
@@ -246,32 +268,43 @@ type s3Write struct {
 	do    func(context.Context) error
 }
 
-// revert undoes the S3 writes in r.Steps, checking first that each object
-// it touches still holds what the forward run left. If one doesn't, it
-// fails and writes nothing.
+// revert puts r's objects back as they were before the forward run.
+//
+// It goes by what the objects hold now, not only by r.Steps, so that a
+// write which landed but whose step line was lost is undone too: the
+// report has a line with the MD5s from before the first write. Each
+// object must hold either what the run left or what was there before; if
+// one holds anything else, it fails as drift and writes nothing. A backup
+// is deleted only if this run made it and the original is back in place.
 func (t *target) revert(ctx context.Context, r *Result, dryRun bool) (RollbackAction, []string, error) {
-	if len(r.Steps) == 0 || (len(r.Steps) == 1 && r.Steps[0] == StepDDB) {
+	switch r.Action {
+	case ActionUpload, ActionBackupAndReplace, ActionRenameVariant:
+	default:
 		return RollbackNothing, nil, nil
 	}
-	did := func(s Step) bool { return slices.Contains(r.Steps, s) }
-	var writes []s3Write
+	if r.UploadedMD5 == "" {
+		// The row failed before it got as far as a write.
+		return RollbackNothing, nil, nil
+	}
 	fail := func(err error) (RollbackAction, []string, error) { return RollbackFail, nil, err }
 
-	key, err := t.state(ctx, r.Key)
+	atKey, err := t.objectState(ctx, r.Key)
 	if err != nil {
 		return fail(err)
 	}
-	var backup state
+	var backup objectState
 	if r.BackupKey != "" {
-		if backup, err = t.state(ctx, r.BackupKey); err != nil {
+		if backup, err = t.objectState(ctx, r.BackupKey); err != nil {
 			return fail(err)
 		}
 	}
+
+	var writes []s3Write
 	// restoreTo plans copying the backup to dst. Unless overwrite, dst
 	// must not exist when the copy is made.
 	restoreTo := func(label, dst string, overwrite bool) error {
 		if !backup.exists || backup.md5 != r.ReplacedMD5 {
-			return fmt.Errorf("can't restore %s: backup %s is missing or doesn't hold the replaced bytes", dst, r.BackupKey)
+			return drift("can't restore %s: backup %s is missing or doesn't hold the replaced bytes", dst, r.BackupKey)
 		}
 		etag := backup.obj.etag
 		writes = append(writes, s3Write{label, func(ctx context.Context) error {
@@ -299,55 +332,56 @@ func (t *target) revert(ctx context.Context, r *Result, dryRun bool) (RollbackAc
 			return nil
 		}})
 	}
+	// deleteUploaded plans deleting the uploaded object at r.Key, if it
+	// is there.
+	deleteUploaded := func() error {
+		if !atKey.exists {
+			return nil
+		}
+		if atKey.md5 != r.UploadedMD5 {
+			return drift("%s no longer holds the uploaded bytes", r.Key)
+		}
+		deleteKey("delete key", r.Key)
+		return nil
+	}
 
 	switch r.Action {
 	case ActionUpload:
-		if did(StepUpload) && key.exists {
-			if key.md5 != r.UploadedMD5 {
-				return fail(drift("%s no longer holds the uploaded bytes", r.Key))
-			}
-			deleteKey("delete key", r.Key)
+		if err := deleteUploaded(); err != nil {
+			return fail(err)
 		}
 	case ActionBackupAndReplace:
-		if did(StepUpload) {
-			switch {
-			case !key.exists:
-				return fail(drift("%s is missing", r.Key))
-			case key.md5 == r.ReplacedMD5:
-				// Already restored.
-			case key.md5 != r.UploadedMD5:
-				return fail(drift("%s no longer holds the uploaded bytes", r.Key))
-			default:
-				if err := restoreTo("restore key from backup", r.Key, true); err != nil {
-					return fail(err)
-				}
-			}
-		}
-	case ActionRenameVariant:
-		if did(StepDeleteVariant) {
-			variant, err := t.state(ctx, r.ReplacedKey)
-			if err != nil {
+		switch {
+		case atKey.exists && atKey.md5 == r.ReplacedMD5:
+			// The original is in place.
+		case atKey.exists && atKey.md5 == r.UploadedMD5:
+			if err := restoreTo("restore key from backup", r.Key, true); err != nil {
 				return fail(err)
 			}
-			switch {
-			case !variant.exists:
-				if err := restoreTo("restore variant from backup", r.ReplacedKey, false); err != nil {
-					return fail(err)
-				}
-			case variant.md5 != r.ReplacedMD5:
-				return fail(drift("%s holds other bytes than the variant that was replaced", r.ReplacedKey))
-			}
+		default:
+			return fail(drift("%s is missing or holds neither the uploaded nor the replaced bytes", r.Key))
 		}
-		if did(StepUpload) && key.exists {
-			if key.md5 != r.UploadedMD5 {
-				return fail(drift("%s no longer holds the uploaded bytes", r.Key))
-			}
-			deleteKey("delete key", r.Key)
+	case ActionRenameVariant:
+		variant, err := t.objectState(ctx, r.ReplacedKey)
+		if err != nil {
+			return fail(err)
 		}
-	default:
-		return fail(fmt.Errorf("steps %v recorded for action %s", r.Steps, r.Action))
+		switch {
+		case variant.exists && variant.md5 == r.ReplacedMD5:
+			// The original is in place.
+		case !variant.exists:
+			if err := restoreTo("restore variant from backup", r.ReplacedKey, false); err != nil {
+				return fail(err)
+			}
+		default:
+			return fail(drift("%s holds other bytes than the variant that was replaced", r.ReplacedKey))
+		}
+		if err := deleteUploaded(); err != nil {
+			return fail(err)
+		}
 	}
-	if did(StepBackup) && backup.exists {
+	// By here the original is in place, or a write above restores it.
+	if r.BackupCreated && backup.exists {
 		if backup.md5 != r.ReplacedMD5 {
 			return fail(drift("backup %s holds other bytes than were backed up", r.BackupKey))
 		}
@@ -355,6 +389,9 @@ func (t *target) revert(ctx context.Context, r *Result, dryRun bool) (RollbackAc
 	}
 
 	if len(writes) == 0 {
+		if len(r.Steps) == 0 {
+			return RollbackNothing, nil, nil
+		}
 		return RollbackAlreadyReverted, nil, nil
 	}
 	var labels []string
@@ -383,22 +420,6 @@ func (rec *records) revert(ctx context.Context, r *Result, dryRun bool) (Rollbac
 	}
 	newThumb := &types.AttributeValueMemberS{Value: r.NewThumbnailPath}
 	newAt := &types.AttributeValueMemberS{Value: r.NewUpdatedAt}
-	holdsNew := reflect.DeepEqual(out.Item["thumbnail_path"], types.AttributeValue(newThumb)) &&
-		reflect.DeepEqual(out.Item["updatedAt"], types.AttributeValue(newAt))
-	if !holdsNew {
-		if !slices.Contains(r.Steps, StepDDB) {
-			// The forward UpdateItem errored and didn't land.
-			return RollbackNothing, nil
-		}
-		if holdsOld(out.Item, r) {
-			return RollbackAlreadyReverted, nil
-		}
-		return RollbackFail, drift("record %s no longer holds the thumbnail_path and updatedAt this run wrote", r.DDBRecordID)
-	}
-	if dryRun {
-		return RollbackRevert, nil
-	}
-
 	names := map[string]string{"#id": "id", "#t": "thumbnail_path", "#u": "updatedAt"}
 	values := map[string]types.AttributeValue{":newt": newThumb, ":newu": newAt}
 	var set, remove []string
@@ -419,6 +440,22 @@ func (rec *records) revert(ctx context.Context, r *Result, dryRun bool) (Rollbac
 	} else {
 		set = append(set, "#u = :oldu")
 		values[":oldu"] = &types.AttributeValueMemberS{Value: r.OldUpdatedAt}
+	}
+
+	holdsNew := reflect.DeepEqual(out.Item["thumbnail_path"], types.AttributeValue(newThumb)) &&
+		reflect.DeepEqual(out.Item["updatedAt"], types.AttributeValue(newAt))
+	switch {
+	case holdsNew:
+	case holdsOld(out.Item, r) && slices.Contains(r.Steps, StepDDB):
+		return RollbackAlreadyReverted, nil
+	case holdsOld(out.Item, r):
+		// The UpdateItem was sent but didn't land, or was undone.
+		return RollbackNothing, nil
+	default:
+		return RollbackFail, drift("record %s holds neither the thumbnail_path and updatedAt this run wrote nor the ones it replaced", r.DDBRecordID)
+	}
+	if dryRun {
+		return RollbackRevert, nil
 	}
 	var expr []string
 	if len(set) > 0 {
@@ -581,15 +618,7 @@ func printRollbackSummary(w io.Writer, results []RollbackResult, dryRun bool) {
 // saveRollbackReport writes results to a timestamped CSV in dir and
 // returns its path.
 func saveRollbackReport(dir string, results []RollbackResult, dryRun bool, now time.Time) (string, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	name := "rollback_"
-	if dryRun {
-		name += "dryrun_"
-	}
-	p := filepath.Join(dir, name+now.Format("20060102T150405")+".csv")
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	p, f, err := createReport(dir, "rollback_", dryRun, now)
 	if err != nil {
 		return "", err
 	}

@@ -110,6 +110,13 @@ type stepFunc func(Result)
 // done appends step to r.Steps and reports the new snapshot.
 func (r *Result) done(step Step, record stepFunc) {
 	r.Steps = append(r.Steps, step)
+	r.emit(record)
+}
+
+// emit reports a snapshot of r. Before a write, it puts what rollback
+// needs (MD5s, record id) in the report, in case the write lands but its
+// step line is lost.
+func (r *Result) emit(record stepFunc) {
 	if record != nil {
 		snap := *r
 		snap.Steps = slices.Clone(r.Steps)
@@ -372,6 +379,7 @@ func (t *target) process(ctx context.Context, f localFile, dryRun bool, record s
 			if err := hashFile(); err != nil {
 				return fail(err)
 			}
+			r.emit(record)
 			if err := t.upload(ctx, f, key); err != nil {
 				return failKeepingAction(err)
 			}
@@ -426,6 +434,7 @@ func (t *target) process(ctx context.Context, f localFile, dryRun bool, record s
 	if r.ReplacedMD5, err = t.md5Of(ctx, existing); err != nil {
 		return fail(err)
 	}
+	r.emit(record)
 	if needCopy {
 		if err := t.backup(ctx, existing.key, r.BackupKey); err != nil {
 			// The copy may have landed even though the call failed (a

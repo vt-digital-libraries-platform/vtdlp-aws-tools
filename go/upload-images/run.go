@@ -95,9 +95,15 @@ func (u *uploader) processFile(ctx context.Context, f localFile, dryRun bool) (p
 	vars["key"] = acc.Key
 	acc.NewThumbnailPath = renderKey(u.urlTemplate, vars)
 	acc.DDBTable = u.records.table
-	res, err := u.records.sync(ctx, f.vars["identifier"], acc.NewThumbnailPath, dryRun)
-	acc.DDBAction, acc.OldThumbnailState, acc.OldThumbnailPath = res.Action, res.OldState, res.Old
-	acc.OldUpdatedAt, acc.NewUpdatedAt, acc.DDBRecordID = res.OldUpdatedAt, res.NewUpdatedAt, res.RecordID
+	setDDB := func(res syncResult) {
+		acc.DDBAction, acc.OldThumbnailState, acc.OldThumbnailPath = res.Action, res.OldState, res.Old
+		acc.OldUpdatedAt, acc.NewUpdatedAt, acc.DDBRecordID = res.OldUpdatedAt, res.NewUpdatedAt, res.RecordID
+	}
+	res, err := u.records.sync(ctx, f.vars["identifier"], acc.NewThumbnailPath, dryRun, func(res syncResult) {
+		setDDB(res)
+		acc.emit(u.onStep)
+	})
+	setDDB(res)
 	if err != nil {
 		acc.Err = err
 		return pres, acc
@@ -188,17 +194,22 @@ type report struct {
 	err  error // first write error
 }
 
+// createReport creates a new <prefix>[dryrun_]<timestamp>.csv in dir.
+func createReport(dir, prefix string, dryRun bool, now time.Time) (string, *os.File, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", nil, err
+	}
+	if dryRun {
+		prefix += "dryrun_"
+	}
+	p := filepath.Join(dir, prefix+now.Format("20060102T150405")+".csv")
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	return p, f, err
+}
+
 // openReport creates the timestamped report in dir and writes its header.
 func openReport(dir string, dryRun bool, now time.Time) (*report, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	name := "upload_"
-	if dryRun {
-		name += "dryrun_"
-	}
-	p := filepath.Join(dir, name+now.Format("20060102T150405")+".csv")
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	p, f, err := createReport(dir, "upload_", dryRun, now)
 	if err != nil {
 		return nil, err
 	}
