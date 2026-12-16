@@ -34,7 +34,7 @@
 
 ## Notes
 
-- **libvips is built from source.** Debian's `libvips42t64` package depends on ImageMagick, poppler, OpenEXR, librsvg, HDF5 and more, which made the runtime image about 232 MB uncompressed. The builder compiles libvips 8.16.1 (trixie's version, pinned by checksum) with only JPEG, PNG (spng), TIFF, GIF (nsgif), lcms and highway support. The runtime image installs only the libraries that build links. It is 119 MB on amd64. D21 is updated.
+- **libvips is built from source.** Debian's `libvips42t64` package depends on ImageMagick, poppler, OpenEXR, librsvg, HDF5 and more, which made the runtime image about 232 MB uncompressed. The builder compiles libvips 8.16.1 (trixie's version, pinned by checksum) with only JPEG, PNG (spng), TIFF, GIF (nsgif), lcms and highway support. The runtime image installs only the libraries that build links. It is 116 MB on amd64. D21 is updated.
 - **BMP dropped.** libvips reads BMP only through ImageMagick, so `.bmp` is no longer an input type (D4 updated, `TestBMPIsNotAnImage`). This was agreed with the maintainer as the price of the size limit.
 - **CA bundle copied, not installed.** The `ca-certificates` package depends on `openssl`, which adds the `openssl` and `c_rehash` binaries. The runtime copies `/etc/ssl/certs/ca-certificates.crt` from the builder instead, which is the file Go reads.
 - **Image size** is measured as the sum of the image's layers (`docker history`). With the containerd image store, `docker image inspect`'s `Size` also counts the compressed blobs.

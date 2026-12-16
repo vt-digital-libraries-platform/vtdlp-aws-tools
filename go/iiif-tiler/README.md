@@ -108,7 +108,7 @@ Also changed: the job fails instead of writing a manifest with a `null` label wh
 
 `Dockerfile` is a multi-stage build. The builder (`golang:1.27.5-trixie`) compiles libvips 8.16.1 with only the JPEG, PNG, TIFF, GIF and ICC support the job needs, then builds `iiif-tiler` with CGO. The runtime (`debian:trixie-slim`) gets that libvips, the small codec libraries it links, the CA bundle and the binary. It adds no shell tools to what `debian:trixie-slim` ships (not even the `openssl` CLI that the `ca-certificates` package would bring), and runs as uid 65532. Debian's own `libvips42t64` package would bring ImageMagick, poppler, OpenEXR, librsvg and HDF5 and more than double the image's size.
 
-Size of `2.0.0` on `linux/amd64`: **119 MB uncompressed** (119,238,656 bytes, the sum of its layers).
+Size of `2.0.0` on `linux/amd64`: **116 MB uncompressed** (116,097,024 bytes, the sum of its layers).
 
 To build for both Batch architectures and push (Docker Hub login needed):
 
@@ -118,7 +118,7 @@ docker buildx build --platform linux/amd64,linux/arm64 \
   -t wlhunter/iiif_s3_tiling:2.0.0 --push .
 ```
 
-Without `--push`, the build only checks that both platforms build. Building `linux/arm64` on an amd64 host runs under QEMU emulation and takes several minutes. Pass `--build-arg VERSION=x.y.z` to stamp another version into the binary and image label.
+Without `--push`, the build only checks that both platforms build. Building `linux/arm64` on an amd64 host runs under QEMU emulation and takes several minutes. Pass `--build-arg VERSION=x.y.z` to stamp another version into the binary and image label. The CA bundle and runtime libraries are fixed when the image is built, so rebuild from the same tags now and then to pick up Debian security and CA updates.
 
 To build a local image and smoke-test it (it checks `--version`, the non-root user, the image's executables and size, and local mode end to end on generated JPEG, PNG, TIFF, GIF and CMYK TIFF images in mounted folders):
 
@@ -129,7 +129,7 @@ scripts/test-docker.sh some/image:tag   # tests an existing image
 
 ## Building and testing
 
-The binary needs libvips 8.16 through CGO, using `github.com/cshum/vipsgen/vips816`. The pure logic in `internal/iiif` builds and tests without libvips:
+The binary needs libvips 8.16 through CGO, using `github.com/cshum/vipsgen/vips816`. Because the main package imports the libvips binding, a plain `go test ./...` needs libvips even without build tags. The pure logic in `internal/iiif` builds and tests without it:
 
 ```sh
 go test ./internal/iiif/

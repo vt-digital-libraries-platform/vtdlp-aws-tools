@@ -6,6 +6,9 @@
 # vipsgen vips816 binding targets) with only the loaders the job needs:
 # JPEG, PNG (spng), TIFF, GIF (built-in nsgif) and lcms for ICC conversion.
 
+# Release version, stamped into the binary and the image label.
+ARG VERSION=2.0.0
+
 FROM golang:1.27.5-trixie AS builder
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -14,9 +17,9 @@ RUN apt-get update \
       libtiff-dev liblcms2-dev libhwy-dev \
  && rm -rf /var/lib/apt/lists/*
 
-ARG VIPS_VERSION=8.16.1
+# The version is fixed by the checksum and by the vips816 binding.
 ADD --checksum=sha256:d114d7c132ec5b45f116d654e17bb4af84561e3041183cd4bfd79abfb85cf724 \
-    https://github.com/libvips/libvips/releases/download/v${VIPS_VERSION}/vips-${VIPS_VERSION}.tar.xz /tmp/vips.tar.xz
+    https://github.com/libvips/libvips/releases/download/v8.16.1/vips-8.16.1.tar.xz /tmp/vips.tar.xz
 RUN mkdir /tmp/vips && tar -xJf /tmp/vips.tar.xz -C /tmp/vips --strip-components=1 \
  && cd /tmp/vips \
  && meson setup build --prefix=/usr/local --libdir=lib --buildtype=release \
@@ -33,11 +36,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=2.0.0
+ARG VERSION
 RUN CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/iiif-tiler .
 
 FROM debian:trixie-slim
-ARG VERSION=2.0.0
+ARG VERSION
 LABEL org.opencontainers.image.title="iiif-tiler" \
       org.opencontainers.image.description="IIIF Image API 2 level0 tiles and Presentation 2 manifests, run as an AWS Batch job" \
       org.opencontainers.image.version="${VERSION}"
@@ -50,7 +53,8 @@ RUN apt-get update \
 # CA roots for S3: only the bundle Go reads, since the ca-certificates package
 # would also install the openssl CLI.
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=builder /usr/local/lib/libvips.so.42* /usr/local/lib/
+# One copy, under its soname (the build's libvips.so.42 is a symlink).
+COPY --from=builder /usr/local/lib/libvips.so.42 /usr/local/lib/libvips.so.42
 COPY --from=builder /out/iiif-tiler /usr/local/bin/iiif-tiler
 RUN ldconfig
 # An unprivileged numeric user; per-job temp folders go under /tmp (TMPDIR).
