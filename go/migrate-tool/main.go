@@ -13,7 +13,17 @@ import (
 	"os"
 )
 
-const defaultBucket = "<pprd-image-bucket>"
+// bucketFlag registers -bucket, defaulting to IAWA_BUCKET, on fs.
+func bucketFlag(fs *flag.FlagSet) *string {
+	return fs.String("bucket", os.Getenv("IAWA_BUCKET"), "S3 bucket (default $IAWA_BUCKET)")
+}
+
+// requireFlag exits with a usage error when value is empty.
+func requireFlag(value, name, env string) {
+	if value == "" {
+		log.Fatalf("-%s is required (or set %s)", name, env)
+	}
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -43,6 +53,11 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `iawa-migrate <command> [flags]
 
 Commands:
+Environment:
+  IAWA_BUCKET      default for -bucket (required if -bucket is not given)
+  IAWA_NEW_DOMAIN  default for fix-urls -new-domain, the CloudFront host
+                   URLs are rewritten to
+
   discover  -collection NAME [-bucket NAME]
       List every nested item directory that needs to move to the
       collection root, and print warnings (collisions, missing tiles, etc).
@@ -58,7 +73,7 @@ Commands:
       Re-run discovery and confirm zero items remain nested below the
       collection root.
 
-  fix-urls  -collection NAME [-bucket NAME] [-concurrency N] [-dry-run] [-verify]
+  fix-urls  -collection NAME [-bucket NAME] [-new-domain HOST] [-concurrency N] [-dry-run] [-verify]
       Rewrite embedded asset URLs (manifest.json, info.json, canvas/*.json,
       annotation/*.json, sequence/*.json) in place: swaps the stale
       img.cloud.lib.vt.edu domain for the correct CloudFront host and drops
@@ -71,12 +86,13 @@ Commands:
 
 func runDiscover(args []string) {
 	fs := flag.NewFlagSet("discover", flag.ExitOnError)
-	bucket := fs.String("bucket", defaultBucket, "S3 bucket")
+	bucket := bucketFlag(fs)
 	collection := fs.String("collection", "", "collection directory name, e.g. Ms1990_025_Rudoff")
 	fs.Parse(args)
 	if *collection == "" {
 		log.Fatal("-collection is required")
 	}
+	requireFlag(*bucket, "bucket", "IAWA_BUCKET")
 
 	ctx := context.Background()
 	client, err := newS3(ctx)
@@ -94,7 +110,7 @@ func runDiscover(args []string) {
 
 func runMigrate(args []string) {
 	fs := flag.NewFlagSet("migrate", flag.ExitOnError)
-	bucket := fs.String("bucket", defaultBucket, "S3 bucket")
+	bucket := bucketFlag(fs)
 	collection := fs.String("collection", "", "collection directory name, e.g. Ms1990_025_Rudoff")
 	concurrency := fs.Int("concurrency", 16, "number of concurrent worker goroutines")
 	dryRun := fs.Bool("dry-run", false, "print planned actions without writing to S3")
@@ -103,6 +119,7 @@ func runMigrate(args []string) {
 	if *collection == "" {
 		log.Fatal("-collection is required")
 	}
+	requireFlag(*bucket, "bucket", "IAWA_BUCKET")
 
 	ctx := context.Background()
 	client, err := newS3(ctx)
@@ -131,12 +148,13 @@ func runMigrate(args []string) {
 
 func runVerify(args []string) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
-	bucket := fs.String("bucket", defaultBucket, "S3 bucket")
+	bucket := bucketFlag(fs)
 	collection := fs.String("collection", "", "collection directory name, e.g. Ms1990_025_Rudoff")
 	fs.Parse(args)
 	if *collection == "" {
 		log.Fatal("-collection is required")
 	}
+	requireFlag(*bucket, "bucket", "IAWA_BUCKET")
 
 	ctx := context.Background()
 	client, err := newS3(ctx)
@@ -159,15 +177,19 @@ func runVerify(args []string) {
 
 func runFixURLsCmd(args []string) {
 	fs := flag.NewFlagSet("fix-urls", flag.ExitOnError)
-	bucket := fs.String("bucket", defaultBucket, "S3 bucket")
+	bucket := bucketFlag(fs)
 	collection := fs.String("collection", "", "collection directory name, e.g. Ms1990_025_Rudoff")
 	concurrency := fs.Int("concurrency", 16, "number of concurrent worker goroutines")
 	dryRun := fs.Bool("dry-run", false, "log planned rewrites without writing to S3")
 	verify := fs.Bool("verify", false, "read-only check: exit non-zero if any doc still needs a rewrite")
+	domain := fs.String("new-domain", os.Getenv("IAWA_NEW_DOMAIN"), "CloudFront host to rewrite URLs to (default $IAWA_NEW_DOMAIN)")
 	fs.Parse(args)
 	if *collection == "" {
 		log.Fatal("-collection is required")
 	}
+	requireFlag(*bucket, "bucket", "IAWA_BUCKET")
+	requireFlag(*domain, "new-domain", "IAWA_NEW_DOMAIN")
+	setNewDomain(*domain)
 
 	ctx := context.Background()
 	client, err := newS3(ctx)

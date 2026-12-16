@@ -8,3 +8,9 @@ go/iiif-infoFile-modifier/config.yaml
 go/ddb-field-updater/config.yaml
 go/x3d-batch-rotate/config.yaml
 go/x3d-batch-rotate/x3d-batch-rotate
+# Compiled Go binaries and Python bytecode
+go/ddb-field-updater/ddb-field-updater
+go/iiif-infoFile-modifier/iiif-infoFile-modifier
+go/migrate-tool/iawa-migrate
+__pycache__/
+*.pyc

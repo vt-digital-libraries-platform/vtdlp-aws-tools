@@ -1,15 +1,16 @@
 # Configuration for archive-title-dedup.
+# Copy to config.yaml (git-ignored) and fill in the table names.
 # Run with: archive-title-dedup report -config config.yaml
 
 # AWS region the table lives in.
 region: us-east-1
 
 # Archive table to scan for records with non-unique titles.
-table_name: Archive-<amplify-backend-id>-vtdlpdev
+table_name: Archive-<amplify-backend-id>-<env>
 
 # Collection table, used by `report` to resolve each record's parent
 # collection id to the collection's identifier. Required for `report`.
-collection_table_name: Collection-<amplify-backend-id>-vtdlpdev
+collection_table_name: Collection-<amplify-backend-id>-<env>
 
 # Directory the report is written to (created if missing).
 output_dir: output

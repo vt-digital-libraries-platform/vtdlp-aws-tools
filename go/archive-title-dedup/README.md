@@ -23,17 +23,17 @@ go build -o archive-title-dedup .
 
 ## Config
 
-All commands take `-config config.yaml` (default `config.yaml`):
+All commands take `-config config.yaml` (default `config.yaml`). Copy `config_example.yaml` to `config.yaml` (git-ignored) and fill in your table names:
 
 ```yaml
 region: us-east-1
 
 # Archive table to scan for records with non-unique titles.
-table_name: Archive-<amplify-backend-id>-vtdlpdev
+table_name: Archive-<amplify-backend-id>-<env>
 
 # Collection table, used by `report` to resolve each record's parent
 # collection id to the collection's identifier. Required for `report`.
-collection_table_name: Collection-<amplify-backend-id>-vtdlpdev
+collection_table_name: Collection-<amplify-backend-id>-<env>
 
 # Directory the report/change-log is written to (created if missing).
 output_dir: output

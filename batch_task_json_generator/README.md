@@ -9,4 +9,4 @@ The json files are generated in a directory called `json_files` with the collect
 
 The file names contains the truncated directory name with random characters at the end in order to not cause a collision in the Batch job title.
 
-Note that you need to have access to the `<source-bucket>` bucket and the raw tiff files. Your credentials should be automatically picked up from `~/.aws/credentials`. Go [here](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html) to find out more about creating/modifying the AWS credentials file.
+Note that you need to have access to the source bucket holding the raw tiff files. Your credentials should be automatically picked up from `~/.aws/credentials`. Go [here](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html) to find out more about creating/modifying the AWS credentials file.

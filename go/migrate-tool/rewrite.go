@@ -12,16 +12,24 @@ import (
 )
 
 // oldDomain is the stale CDN host still embedded in most IAWA IIIF JSON
-// docs. newDomain is the correct CloudFront distribution for this bucket.
-const (
-	oldDomain = "img.cloud.lib.vt.edu"
-	newDomain = "<cloudfront-distribution-id>.cloudfront.net"
-)
+// docs.
+const oldDomain = "img.cloud.lib.vt.edu"
+
+// newDomain is the correct CloudFront host for the bucket, supplied at run
+// time (-new-domain or IAWA_NEW_DOMAIN) via setNewDomain.
+var newDomain string
 
 // urlRe matches an embedded asset URL under /iawa/<collection>/... using
 // either the old or the new domain, so rewriting is idempotent: re-running
-// against an already-fixed document is a safe no-op.
-var urlRe = regexp.MustCompile(`https://(?:` + regexp.QuoteMeta(oldDomain) + `|` + regexp.QuoteMeta(newDomain) + `)/iawa/([^/"]+)/([^"]*)`)
+// against an already-fixed document is a safe no-op. Built by setNewDomain.
+var urlRe *regexp.Regexp
+
+// setNewDomain sets the CloudFront host that URLs are rewritten to and
+// rebuilds urlRe to match it.
+func setNewDomain(domain string) {
+	newDomain = domain
+	urlRe = regexp.MustCompile(`https://(?:` + regexp.QuoteMeta(oldDomain) + `|` + regexp.QuoteMeta(newDomain) + `)/iawa/([^/"]+)/([^"]*)`)
+}
 
 // rewriteTask is one JSON document to inspect/rewrite in place.
 type rewriteTask struct {
