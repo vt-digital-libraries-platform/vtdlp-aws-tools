@@ -15,3 +15,4 @@ go/iiif-infoFile-modifier/iiif-infoFile-modifier
 go/migrate-tool/iawa-migrate
 __pycache__/
 *.pyc
+go/iiif-tiler/iiif-tiler
