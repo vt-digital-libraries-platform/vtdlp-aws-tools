@@ -6,7 +6,7 @@ This ticket also sets up the module, the libvips binding and the test layout tha
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Scope
 
@@ -33,16 +33,16 @@ This ticket also sets up the module, the libvips binding and the test layout tha
 
 ## Acceptance criteria
 
-- [ ] `go build ./...` and `go vet ./...` pass. The module path and the Go version are pinned.
-- [ ] Unit tests (no libvips needed) cover:
+- [x] `go build ./...` and `go vet ./...` pass. The module path and the Go version are pinned.
+- [x] Unit tests (no libvips needed) cover:
   - tile plans for 2400×1600, 4309×2702, 4096×4096 (no zero-size tiles), 512×512 and 300×200
   - derivative sizes for 4309×2702 (250×157, 600×376, 1200×752) and 300×200 (upscaled to 600×400 at reference)
   - URI escaping on `"a b/%41/#frag/[x]/é/|\^`{}\"<>"`, which must give `a%20b/%2541/%23frag/[x]/%C3%A9/%7C%5C%5E%60%7B%7D%22%3C%3E`
   - path derivation for both examples in ruby-reference.md §0
-- [ ] For a 4309×2702 image, `info.json` is byte-identical to `corrected_info.json` from the `iiif-infoFile-modifier` branch, with only `@id` swapped in. Copy that file into `testdata/`.
-- [ ] An integration test behind the build tag `vips` generates a 2400×1600 JPEG and a 16-bit or CMYK TIFF and runs local mode on each. It asserts:
+- [x] For a 4309×2702 image, `info.json` is byte-identical to `corrected_info.json` from the `iiif-infoFile-modifier` branch, with only `@id` swapped in. Copy that file into `testdata/`.
+- [x] An integration test behind the build tag `vips` generates a 2400×1600 JPEG and a 16-bit or CMYK TIFF and runs local mode on each. It asserts:
   - every planned tile file exists, with the planned pixel dimensions
   - all four derivatives exist, with the computed dimensions
   - outputs are baseline JPEG, sRGB, with no ICC/EXIF
   - `info.json` has keys exactly `@context, @id, profile, protocol, tiles, width, height`, no `sizes`, `profile[1].formats == ["jpg"]`, and tile entries with keys `scaleFactors, width`
-- [ ] A source path that doesn't exist, or a file libvips can't decode, gives a non-zero exit and a clear error message.
+- [x] A source path that doesn't exist, or a file libvips can't decode, gives a non-zero exit and a clear error message.
