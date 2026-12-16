@@ -4,6 +4,7 @@ fchs_format_upload
 index_csv_generator
 json_files
 batch_task_json_generator/run-task-generator.sh
+batch_task_json_generator/run-glink-generator-prod.sh
 go/iiif-infoFile-modifier/config.yaml
 go/ddb-field-updater/config.yaml
 go/x3d-batch-rotate/config.yaml
