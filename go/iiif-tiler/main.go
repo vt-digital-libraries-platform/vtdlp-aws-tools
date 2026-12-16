@@ -38,6 +38,10 @@ func run(args []string) int {
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
+	if errors.Is(err, ErrVersion) {
+		fmt.Println("iiif-tiler", version)
+		return 0
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "iiif-tiler:", err)
 		return 2
@@ -259,7 +263,7 @@ func key(parts ...string) string {
 	return strings.TrimLeft(path.Join(parts...), "/")
 }
 
-var imageExts = []string{".bmp", ".gif", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+var imageExts = []string{".gif", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 
 // imageNames picks the image files from the names in a source folder, and
 // orders them, as the Ruby job does (D4): known extensions in any case, no

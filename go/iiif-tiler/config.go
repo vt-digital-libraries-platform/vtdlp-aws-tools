@@ -58,6 +58,10 @@ func (c *Config) options() []option {
 	}
 }
 
+// ErrVersion is returned by LoadConfig when --version is given: the caller
+// prints the version and exits, and no other setting is needed.
+var ErrVersion = errors.New("version requested")
+
 // LoadConfig reads env vars via getenv, then applies flags from args.
 func LoadConfig(args []string, getenv func(string) string, usageOut io.Writer) (Config, error) {
 	var c Config
@@ -71,8 +75,12 @@ func LoadConfig(args []string, getenv func(string) string, usageOut io.Writer) (
 		}
 		fs.StringVar(o.dst, o.flag, "", usage)
 	}
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
+	}
+	if *showVersion {
+		return Config{}, ErrVersion
 	}
 	if fs.NArg() > 0 {
 		return Config{}, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))

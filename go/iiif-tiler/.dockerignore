@@ -1,0 +1,8 @@
+# Only the Go sources are needed to build.
+*
+!go.mod
+!go.sum
+!*.go
+!internal/
+**/*_test.go
+**/testdata

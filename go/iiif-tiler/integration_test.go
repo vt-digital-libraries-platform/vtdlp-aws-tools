@@ -171,6 +171,45 @@ func TestFlagsOverrideEnvAndIDIsEscaped(t *testing.T) {
 	assertImageOutput(t, filepath.Join(f.outDir, "other/coll/tiles/item001-1"), "https://iiif.example.org/a%20b/other/coll/tiles/item001-1", 300, 200)
 }
 
+func TestVersionFlag(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "iiif-tiler")
+	build := exec.Command("go", "build", "-ldflags", "-X main.version=9.8.7", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "--version")
+	cmd.Env = []string{} // no settings at all: --version needs none
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("--version failed: %v\n%s", err, out)
+	}
+	if string(out) != "iiif-tiler 9.8.7\n" {
+		t.Errorf("--version printed %q, want %q", out, "iiif-tiler 9.8.7\n")
+	}
+}
+
+// The image has no ImageMagick, so BMP is not an input type (D4): a .bmp
+// in the Access folder is ignored, like any other non-image file.
+func TestBMPIsNotAnImage(t *testing.T) {
+	f := newFixture(t)
+	img := gradient(t, 300, 200)
+	defer img.Close()
+	if err := img.Pngsave(f.source("a.png"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.source("b.bmp"), []byte("BM not decoded"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.run(t, defaultEnv)
+	if err != nil {
+		t.Fatalf("run failed: %v\n%s", err, out)
+	}
+	assertImageOutput(t, filepath.Join(f.outDir, "federated/coll/tiles/item001-1"), "https://iiif.example.org/federated/coll/tiles/item001-1", 300, 200)
+	if _, err := os.Stat(filepath.Join(f.outDir, "federated/coll/tiles/item001-2")); !os.IsNotExist(err) {
+		t.Errorf("the .bmp became page 2 (stat err %v)", err)
+	}
+}
+
 func TestMissingSourceFolderFails(t *testing.T) {
 	f := newFixture(t)
 	f.writeCSV(t, "identifier\nnope\n")

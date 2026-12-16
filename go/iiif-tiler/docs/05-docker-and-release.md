@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Scope
 
@@ -26,8 +26,17 @@
 ## Acceptance criteria
 
 - [ ] `docker buildx build --platform linux/amd64,linux/arm64 .` succeeds.
-- [ ] The runtime image is under 150 MB uncompressed on amd64, and its size is recorded in the README.
-- [ ] `docker run --rm <image> --version` prints `iiif-tiler 2.0.0`, and the startup log line includes the version.
-- [ ] Inside the built image, local mode runs end to end on generated test images, with the source and out dirs mounted as volumes.
-- [ ] The container runs as a non-root user and has no shell tooling beyond what `debian:trixie-slim` ships.
-- [ ] The README documents every env var the Ruby job accepted, with the same names and meanings.
+- [x] The runtime image is under 150 MB uncompressed on amd64, and its size is recorded in the README.
+- [x] `docker run --rm <image> --version` prints `iiif-tiler 2.0.0`, and the startup log line includes the version.
+- [x] Inside the built image, local mode runs end to end on generated test images, with the source and out dirs mounted as volumes.
+- [x] The container runs as a non-root user and has no shell tooling beyond what `debian:trixie-slim` ships.
+- [x] The README documents every env var the Ruby job accepted, with the same names and meanings.
+
+## Notes
+
+- **libvips is built from source.** Debian's `libvips42t64` package depends on ImageMagick, poppler, OpenEXR, librsvg, HDF5 and more, which made the runtime image about 232 MB uncompressed. The builder compiles libvips 8.16.1 (trixie's version, pinned by checksum) with only JPEG, PNG (spng), TIFF, GIF (nsgif), lcms and highway support. The runtime image installs only the libraries that build links. It is 119 MB on amd64. D21 is updated.
+- **BMP dropped.** libvips reads BMP only through ImageMagick, so `.bmp` is no longer an input type (D4 updated, `TestBMPIsNotAnImage`). This was agreed with the maintainer as the price of the size limit.
+- **CA bundle copied, not installed.** The `ca-certificates` package depends on `openssl`, which adds the `openssl` and `c_rehash` binaries. The runtime copies `/etc/ssl/certs/ca-certificates.crt` from the builder instead, which is the file Go reads.
+- **Image size** is measured as the sum of the image's layers (`docker history`). With the containerd image store, `docker image inspect`'s `Size` also counts the compressed blobs.
+- **Checks:** `scripts/test-docker.sh` checks `--version`, the non-root user, that the image has no executables beyond `debian:trixie-slim`'s, the size, and local mode end to end on mounted folders, with JPEG, PNG, TIFF, GIF and a CMYK TIFF that exercises ICC conversion. `TestVersionFlag` (tag `vips`) covers `--version` without the image.
+- The dev image recipe in the README now installs `libvips-tools` too, because the smoke script generates its images with the `vips` CLI.

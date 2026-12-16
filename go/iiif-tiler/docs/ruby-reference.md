@@ -24,7 +24,7 @@ Key: `B` = base_url (`-b`, DEST_URL), `P` = config prefix, `I` = item id, `n` = 
   - Example: `-c Ms1990_025 -i Ms1990_025/Box1/F2/item7/Access/ -r federated` gives `P="/federated/Ms1990_025/Box1/F2"` and `I="item7"`.
 - Images come from `Dir[image_folder_path + "*"]`:
   - the glob skips dotfiles
-  - the extension check is case-insensitive and allows `.bmp .gif .jpg .jpeg .png .tif .tiff`
+  - the extension check is case-insensitive and allows `.bmp .gif .jpg .jpeg .png .tif .tiff` (Go drops `.bmp`, D4)
   - `.sort` sorts by plain byte order, so `p10` comes before `p2`. Go's `sort.Strings` gives the same order.
   - page `n` = index + 1
 - Each ImageRecord gets: `path`, `id=I`, `label=title`, `description=desc`, `page_number=n`, `is_document=false`, `section="p#{n}"`, `section_label="Page #{n}"`. `is_master` is silently dropped because ImageRecord has no `is_master=` writer. `is_primary` falls back to `page_number == 1`, which gives the same result.
