@@ -1,0 +1,13 @@
+{
+  "@context": "http://iiif.io/api/presentation/2/context.json",
+  "@id": "https://example.cloudfront.net/federated/glink/collection/top.json",
+  "@type": "sc:Collection",
+  "label": "top",
+  "manifests": [
+    {
+      "@id": "https://example.cloudfront.net/federated/glink/glink002140/manifest.json",
+      "@type": "sc:Manifest",
+      "label": "Flowering Dogwood"
+    }
+  ]
+}

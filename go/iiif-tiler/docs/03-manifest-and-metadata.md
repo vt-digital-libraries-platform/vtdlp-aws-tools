@@ -28,9 +28,9 @@
 
 ## Acceptance criteria
 
-- [ ] With the ticket-02 inputs, a test behind the `vips` build tag checks the following against `testdata/golden/ruby/`:
+- [ ] With the ticket-02 inputs (`testdata/golden/cache/src`, fetched by `testdata/golden/fetch.sh`; the test skips when the cache is missing), a test behind the `vips` build tag runs each sample item and checks the following against `testdata/golden/ruby/`:
   - `manifest.json`, `sequence/default.json`, and every `canvas/` and `annotation/` file are byte-identical to the golden files, except for the canvas thumbnail `height` (D11)
-  - the paths and dimensions of every derivative and tile equal the golden listing, minus zero-size tiles (D9)
+  - the paths and dimensions of every derivative and tile equal the golden listing, minus zero-size tiles (D9), with edge tiles at the planned `xSize`×`ySize` where the golden listing has the 1px-smaller ImageMagick fit (D8)
   - every `info.json` equals the golden `@id`, `width` and `height`, in the D7 format
 - [ ] Missing CSV, missing `identifier` header, no matching row, and an empty `Access` folder each exit non-zero with a distinct message (table test).
 - [ ] With `WORKERS=1` and `WORKERS=8`, the JSON output is byte-identical.

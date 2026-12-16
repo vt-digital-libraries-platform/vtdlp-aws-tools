@@ -1,0 +1,19 @@
+{
+  "@type": "oa:Annotation",
+  "@id": "https://example.cloudfront.net/federated/glink/glink002128/annotation/p4.json",
+  "motivation": "sc:painting",
+  "resource": {
+    "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002128-4/full/full/0/default.jpg",
+    "@type": "dcterms:Image",
+    "format": "image/jpeg",
+    "service": {
+      "@context": "http://iiif.io/api/image/2/context.json",
+      "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002128-4",
+      "profile": "http://iiif.io/api/image/2/level0.json"
+    },
+    "width": 1295,
+    "height": 1688
+  },
+  "on": "https://example.cloudfront.net/federated/glink/glink002128/canvas/p4.json",
+  "@context": "http://iiif.io/api/presentation/2/context.json"
+}

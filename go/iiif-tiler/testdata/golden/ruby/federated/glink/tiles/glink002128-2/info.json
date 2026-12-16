@@ -1,0 +1,46 @@
+{
+  "@context": "http://iiif.io/api/image/2/context.json",
+  "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002128-2",
+  "protocol": "http://iiif.io/api/image",
+  "width": 1847,
+  "height": 1868,
+  "sizes": [
+    {
+      "width": 1847,
+      "height": 1868
+    },
+    {
+      "width": 247,
+      "height": 250
+    },
+    {
+      "width": 593,
+      "height": 600
+    },
+    {
+      "width": 1187,
+      "height": 1200
+    }
+  ],
+  "profile": [
+    "http://iiif.io/api/image/2/level0.json",
+    {
+      "supports": [
+        "cors",
+        "sizeByWhListed",
+        "baseUriRedirect"
+      ]
+    }
+  ],
+  "tiles": [
+    {
+      "width": 512,
+      "scaleFactors": [
+        1,
+        2,
+        4,
+        8
+      ]
+    }
+  ]
+}

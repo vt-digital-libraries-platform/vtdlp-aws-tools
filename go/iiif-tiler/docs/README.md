@@ -35,7 +35,7 @@ These were agreed before any code was written. The tickets refer to them by numb
   - `profile[1]` = `{formats:[jpg], qualities:[default], supports:[cors, baseUriRedirect]}`
   - each tile entry has `scaleFactors` before `width`
   - 2-space indent and a single trailing newline
-- **D8 Tile math:** the same as the gem: 512px tiles at scale factors `[1,2,4,8]`, always all four. Edge tiles are clipped to `w = W - x` with `xSize = ceil(w/s)`, and the same for y. Paths are `{x},{y},{w},{h}/{xSize},/0/default.jpg`.
+- **D8 Tile math:** the same as the gem: 512px tiles at scale factors `[1,2,4,8]`, always all four. Edge tiles are clipped to `w = W - x` with `xSize = ceil(w/s)`, and the same for y. Paths are `{x},{y},{w},{h}/{xSize},/0/default.jpg`. Each tile is written at exactly `xSize`×`ySize`. The gem's ImageMagick `-resize` fits the region inside that box keeping the aspect ratio, so some of its edge tiles are 1px smaller.
 - **D9 Zero-size tiles dropped:** the gem's inclusive loop emits 0-wide or 0-high tiles when W or H is an exact multiple of 512·s. Go does not produce them.
 - **D10 Derivatives:** `full/full/0/default.jpg`, plus three images that fit inside 250×250 (thumbnail), 600×600 (reference) and 1200×1200 (access) boxes, written at `full/{w},/0/default.jpg`. Each side is `max(1, floor(dim·min(S/W, S/H) + 0.5))`, computed in float64. Small images are **upscaled**, as in the gem. All four derivatives are still generated even though `info.json` no longer lists them.
 - **D11 Canvas thumbnail height fixed:** each canvas uses its own thumbnail height. The gem used page 1's height for every canvas.

@@ -16,3 +16,5 @@ go/migrate-tool/iawa-migrate
 __pycache__/
 *.pyc
 go/iiif-tiler/iiif-tiler
+go/iiif-tiler/testdata/golden/cache/
+go/iiif-tiler/testdata/golden/fetch.env

@@ -4,30 +4,31 @@
 
 **Blocked by:** None (can start immediately; runs in parallel with 01)
 
-**Status:** ready-for-agent
+**Status:** done
+
+## Approach
+
+The first plan was to rebuild the 1.0.2 Ruby image and run it on generated images. It no longer builds: Debian buster's apt repos have moved to the archive, and `gem install iiif_s3` stalls fetching every version of every `aws-sdk` service gem. Instead, the reference is real production output. The `glink` collection was tiled into the pre-production image bucket by `wlhunter/iiif_s3_tiling:stable` (Ruby 2.6, ImageMagick 6.9.11, `iiif_s3` 0.1.5), and its sources are still in the ingest bucket.
 
 ## Scope
 
-- A script, `testdata/golden/generate.sh`, that:
-  1. builds or uses the current `iiif_s3_docker` image, as live in production (the `ruby:2.5` build, not the ticket-01 Ruby 2.7 work)
-  2. inside the container, generates deterministic source images with ImageMagick:
-     - `page_001.jpg` 2400×1600 (landscape)
-     - `page_002.jpg` 1600×2400 (portrait, so the thumbnail-height bug shows up)
-     - `page_003.tif` 900×700 (under 1200, so the canvas doubles and the image is upscaled)
-  3. writes a CSV with `identifier,title,description` and a row for the item, including a leading space in the description, as the example CSV has
-  4. runs `create_iiif_s3.rb` as `test/harness.sh` does: no S3, `COLLECTION_IDENTIFIER=harnesscoll`, `ACCESS_DIR=harnesscoll/item001/Access`, `DEST_PREFIX=federated`, `DEST_URL=https://example.cloudfront.net`
-  5. copies out every JSON file under `tmp/` (manifest, sequence, canvas, annotation, `collection/top.json`, each `info.json`), plus a listing of every JPEG path and its pixel dimensions (`identify -format`)
-- The output is checked into `testdata/golden/ruby/`, with the source images' parameters recorded beside it.
-- `testdata/golden/README.md` explains how to regenerate the files. It also lists the known intended differences from the Go output:
-  - `info.json` format (D7)
-  - per-canvas thumbnail height (D11)
-  - no `collection/top.json` (D13)
-  - no zero-size tiles (D9)
-  - JPEG bytes (D16, D17)
+- `testdata/golden/fetch.sh`, with bucket names from a gitignored `fetch.env`:
+  - downloads the sources of three sample items into the gitignored `testdata/golden/cache/src/`, mirroring the source bucket root so it works as `--src-dir`
+  - copies every JSON file the job wrote for them into `testdata/golden/ruby/`, with the CloudFront host replaced by `https://example.cloudfront.net`
+  - writes `jpegs.txt` (every JPEG path and its pixel size) and `sources.txt`
+  - builds `golden_metadata.csv` from the reference manifests' label and description, because the collection's CSVs have been edited since the run
+- Sample items:
+  - `glink002091`: 6522×8192, which produces zero-size tiles (D9)
+  - `glink002121`: two landscape pages with different thumbnail heights, which shows D11
+  - `glink002128`: seven pages
+- `testdata/golden/README.md` explains the sample, fetching, how to run Go against it, and the known intended differences: D7, D8 (edge tile ±1 px), D9, D11, D13, D16/D17.
+- `internal/iiif/golden_test.go` (no libvips) checks `jpegs.txt` against `PlanTiles`/`PlanDerivatives` for each reference image.
+
+No glink image is under 1200 px, so D10 upscaling and D12 canvas doubling aren't in the golden set. Ticket 01's unit tests cover the upscaling maths.
 
 ## Acceptance criteria
 
-- [ ] Running `generate.sh` twice gives identical JSON files and an identical path/dimension listing.
-- [ ] The golden set contains a manifest with 3 canvases, 3 old-format `info.json` files, 3 canvas and 3 annotation files, and `sequence/default.json`.
-- [ ] The listing includes the Ruby job's zero-size tiles if any were produced. At least one image size is a multiple of 512·s, so that quirk shows up in the data.
-- [ ] Nothing in `testdata/golden/` contains a real bucket name, a real CloudFront host or credentials.
+- [x] Running `fetch.sh` twice gives identical files in `ruby/`.
+- [x] The golden set contains multi-page manifests (2 and 7 canvases), old-format `info.json` files, canvas and annotation files and `sequence/default.json` for every item.
+- [x] The listing includes the Ruby job's zero-size tiles (26, from glink002091).
+- [x] Nothing in `testdata/golden/` contains a real bucket name, a real CloudFront host or credentials. `fetch.sh` checks this before it finishes.

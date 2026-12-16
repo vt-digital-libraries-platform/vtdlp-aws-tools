@@ -1,0 +1,104 @@
+{
+  "@context": "http://iiif.io/api/presentation/2/context.json",
+  "@id": "https://example.cloudfront.net/federated/glink/glink002121/manifest.json",
+  "@type": "sc:Manifest",
+  "label": "Day at the Beach",
+  "description": "A summer beach scene in loose watercolor washes. Almost all of Gretchen's beach scenes were done on the Outer Banks of North Carolina. The green hills across the water seem to suggest that this work is an exception.",
+  "thumbnail": {
+    "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-1/full/250,/0/default.jpg",
+    "@type": "dctypes:Image",
+    "width": 250,
+    "height": 157,
+    "service": {
+      "@context": "http://iiif.io/api/image/2/context.json",
+      "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-1",
+      "profile": "http://iiif.io/api/image/2/level0.json"
+    }
+  },
+  "viewingDirection": "left-to-right",
+  "viewingHint": "individuals",
+  "sequences": [
+    {
+      "@id": "https://example.cloudfront.net/federated/glink/glink002121/sequence/default.json",
+      "@type": "sc:Sequence",
+      "canvases": [
+        {
+          "@type": "sc:Canvas",
+          "@id": "https://example.cloudfront.net/federated/glink/glink002121/canvas/p1.json",
+          "label": "Page 1",
+          "width": 4309,
+          "height": 2702,
+          "thumbnail": {
+            "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-1/full/250,/0/default.jpg",
+            "@type": "dctypes:Image",
+            "width": 250,
+            "height": 157,
+            "service": {
+              "@context": "http://iiif.io/api/image/2/context.json",
+              "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-1",
+              "profile": "http://iiif.io/api/image/2/level0.json"
+            }
+          },
+          "images": [
+            {
+              "@type": "oa:Annotation",
+              "@id": "https://example.cloudfront.net/federated/glink/glink002121/annotation/p1.json",
+              "motivation": "sc:painting",
+              "resource": {
+                "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-1/full/full/0/default.jpg",
+                "@type": "dcterms:Image",
+                "format": "image/jpeg",
+                "service": {
+                  "@context": "http://iiif.io/api/image/2/context.json",
+                  "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-1",
+                  "profile": "http://iiif.io/api/image/2/level0.json"
+                },
+                "width": 4309,
+                "height": 2702
+              },
+              "on": "https://example.cloudfront.net/federated/glink/glink002121/canvas/p1.json"
+            }
+          ]
+        },
+        {
+          "@type": "sc:Canvas",
+          "@id": "https://example.cloudfront.net/federated/glink/glink002121/canvas/p2.json",
+          "label": "Page 2",
+          "width": 4375,
+          "height": 2797,
+          "thumbnail": {
+            "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-2/full/250,/0/default.jpg",
+            "@type": "dctypes:Image",
+            "width": 250,
+            "height": 157,
+            "service": {
+              "@context": "http://iiif.io/api/image/2/context.json",
+              "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-2",
+              "profile": "http://iiif.io/api/image/2/level0.json"
+            }
+          },
+          "images": [
+            {
+              "@type": "oa:Annotation",
+              "@id": "https://example.cloudfront.net/federated/glink/glink002121/annotation/p2.json",
+              "motivation": "sc:painting",
+              "resource": {
+                "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-2/full/full/0/default.jpg",
+                "@type": "dcterms:Image",
+                "format": "image/jpeg",
+                "service": {
+                  "@context": "http://iiif.io/api/image/2/context.json",
+                  "@id": "https://example.cloudfront.net/federated/glink/tiles/glink002121-2",
+                  "profile": "http://iiif.io/api/image/2/level0.json"
+                },
+                "width": 4375,
+                "height": 2797
+              },
+              "on": "https://example.cloudfront.net/federated/glink/glink002121/canvas/p2.json"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
