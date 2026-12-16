@@ -50,14 +50,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `iawa-migrate <command> [flags]
+	fmt.Fprint(os.Stderr, `iawa-migrate <command> [flags]
 
-Commands:
 Environment:
   IAWA_BUCKET      default for -bucket (required if -bucket is not given)
   IAWA_NEW_DOMAIN  default for fix-urls -new-domain, the CloudFront host
                    URLs are rewritten to
 
+Commands:
   discover  -collection NAME [-bucket NAME]
       List every nested item directory that needs to move to the
       collection root, and print warnings (collisions, missing tiles, etc).
