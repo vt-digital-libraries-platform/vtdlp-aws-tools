@@ -6,11 +6,16 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"image/jpeg"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"vtdlp-aws-tools/iiif-tiler/internal/iiif"
 )
 
 const goldenRoot = "testdata/golden"
@@ -46,25 +51,44 @@ func TestGoldenItems(t *testing.T) {
 				compareWithGolden(t, "federated/glink/"+item+"/"+rel, got[rel], golden)
 			}
 
-			wantJPEGs := map[string]bool{}
-			for path := range listing {
+			wantJPEGs := map[string]string{}
+			for path, size := range listing {
 				if strings.HasPrefix(path, "federated/glink/tiles/"+item+"-") && !zeroSizeTile.MatchString(path) {
-					wantJPEGs[path] = true
+					wantJPEGs[path] = size
 				}
 			}
 			infos, _ := filepath.Glob(filepath.Join(goldenRoot, "ruby/federated/glink/tiles", item+"-*", "info.json"))
-			var gotJPEGs int
+			var gotJPEGs, edgeFits int
 			for _, info := range infos {
-				w, h := infoSize(t, info)
+				id, w, h := readInfo(t, info)
 				base := "federated/glink/tiles/" + filepath.Base(filepath.Dir(info))
-				assertImageOutput(t, filepath.Join(out, base), "https://example.cloudfront.net/"+base, w, h)
+				// Every derivative and tile at its planned size, and info.json
+				// with the golden @id and size in the D7 format.
+				assertImageOutput(t, filepath.Join(out, base), id, w, h)
+				// The golden listing has the same paths and sizes, except
+				// that some edge tiles are ImageMagick's 1px-smaller fit (D8).
+				fits := map[string]string{}
+				for _, tl := range iiif.PlanTiles(w, h) {
+					fits[tl.Path()] = imageMagickFit(tl)
+				}
 				for _, rel := range walkJPEGs(t, filepath.Join(out, base)) {
 					gotJPEGs++
-					if !wantJPEGs[base+"/"+rel] {
-						t.Errorf("wrote %s/%s, which golden does not have", base, rel)
+					path := base + "/" + rel
+					golden, ok := wantJPEGs[path]
+					if !ok {
+						t.Errorf("wrote %s, which golden does not have", path)
+						continue
+					}
+					if got := jpegSize(t, filepath.Join(out, path)); got != golden {
+						if fit, isTile := fits[rel]; isTile && fit == golden {
+							edgeFits++
+						} else {
+							t.Errorf("%s: wrote %s, golden is %s", path, got, golden)
+						}
 					}
 				}
 			}
+			t.Logf("%d edge tiles 1px smaller in golden (D8)", edgeFits)
 			if gotJPEGs != len(wantJPEGs) {
 				t.Errorf("wrote %d JPEGs, golden has %d (minus zero-size tiles)", gotJPEGs, len(wantJPEGs))
 			}
@@ -80,25 +104,34 @@ func TestGoldenItems(t *testing.T) {
 
 func TestFailFastErrors(t *testing.T) {
 	tests := []struct {
-		name  string
-		setup func(t *testing.T, f fixture)
-		want  string
+		name     string
+		csv      string // replaces the fixture's CSV; "-" deletes it
+		noImages bool
+		want     string
 	}{
-		{"missing CSV", func(t *testing.T, f fixture) { os.Remove(filepath.Join(f.srcDir, "coll/meta.csv")) }, "read metadata CSV"},
-		{"no identifier header", func(t *testing.T, f fixture) { f.writeCSV(t, "id,title\nitem001,T\n") }, "no identifier header"},
-		{"no matching row", func(t *testing.T, f fixture) { f.writeCSV(t, "identifier,title\nitem002,T\n") }, `no row for the item: identifier "item001"`},
-		{"empty Access folder", func(t *testing.T, f fixture) {}, "no images found"},
+		{name: "missing CSV", csv: "-", want: "read metadata CSV"},
+		{name: "no identifier header", csv: "id,title\nitem001,T\n", want: "no identifier header"},
+		{name: "no matching row", csv: "identifier,title\nitem002,T\n", want: `no row for the item: identifier "item001"`},
+		{name: "empty Access folder", noImages: true, want: "no images found"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
-			if tt.name != "empty Access folder" {
+			if !tt.noImages {
 				writePNG(t, f.source("p1.png"), 300, 200)
 			}
 			if err := os.WriteFile(f.source(".hidden.png"), []byte("x"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			tt.setup(t, f)
+			switch tt.csv {
+			case "":
+			case "-":
+				if err := os.Remove(filepath.Join(f.srcDir, "coll/meta.csv")); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				f.writeCSV(t, tt.csv)
+			}
 			out, err := f.run(t, defaultEnv)
 			if err == nil {
 				t.Fatalf("expected non-zero exit, output:\n%s", out)
@@ -199,18 +232,45 @@ func readListing(t *testing.T) map[string]string {
 	return listing
 }
 
-func infoSize(t *testing.T, path string) (int, int) {
+// readInfo returns a golden info.json's @id and size.
+func readInfo(t *testing.T, path string) (string, int, int) {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var info struct{ Width, Height int }
+	var info struct {
+		ID            string `json:"@id"`
+		Width, Height int
+	}
 	if err := json.NewDecoder(f).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
-	return info.Width, info.Height
+	return info.ID, info.Width, info.Height
+}
+
+func jpegSize(t *testing.T, path string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cfg, err := jpeg.DecodeConfig(f)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return fmt.Sprintf("%dx%d", cfg.Width, cfg.Height)
+}
+
+// imageMagickFit is the size `-resize {xSize}x{ySize}` gives a tile's
+// W×H region: the largest aspect-preserving fit, rounded as -resize does. It
+// mirrors the helper in internal/iiif/golden_test.go.
+func imageMagickFit(tl iiif.Tile) string {
+	scale := math.Min(float64(tl.XSize)/float64(tl.W), float64(tl.YSize)/float64(tl.H))
+	fit := func(d int) int { return max(1, int(math.Floor(float64(d)*scale+0.5))) }
+	return fmt.Sprintf("%dx%d", fit(tl.W), fit(tl.H))
 }
 
 // walkFiles returns every .json file under root, keyed by slash path

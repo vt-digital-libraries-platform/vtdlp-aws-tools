@@ -105,7 +105,7 @@ func (b builder) path(id string) string {
 
 // image is the unescaped image base URI for page n (D15).
 func (b builder) image(n int) string {
-	return b.in.BaseURL + b.in.Paths.Prefix + "/tiles/" + b.in.Paths.ItemID + "-" + strconv.Itoa(n)
+	return b.in.BaseURL + b.in.Paths.ImageBase(n)
 }
 
 func (b builder) service(n int) service {

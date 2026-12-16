@@ -31,8 +31,8 @@ type Config struct {
 
 	// Workers is how many images are processed at once: WORKERS, defaulting
 	// to the number of CPUs (D24).
-	Workers int
-	workers string
+	Workers    int
+	workersRaw string
 }
 
 type option struct {
@@ -53,7 +53,7 @@ func (c *Config) options() []option {
 		{"region", "AWS_REGION", "AWS region", &c.Region},
 		{"src-dir", "", "local mode: directory standing in for the source bucket root", &c.SrcDir},
 		{"out-dir", "", "local mode: directory standing in for the destination bucket root", &c.OutDir},
-		{"workers", "WORKERS", "images processed at once (default: number of CPUs)", &c.workers},
+		{"workers", "WORKERS", "images processed at once (default: number of CPUs)", &c.workersRaw},
 	}
 }
 
@@ -86,10 +86,18 @@ func LoadConfig(args []string, getenv func(string) string, usageOut io.Writer) (
 	if err := c.validate(opts); err != nil {
 		return Config{}, err
 	}
+	c.Workers = runtime.NumCPU()
+	if c.workersRaw != "" {
+		n, err := strconv.Atoi(c.workersRaw)
+		if err != nil || n < 1 {
+			return Config{}, fmt.Errorf("WORKERS (--workers) must be a positive integer, got %q", c.workersRaw)
+		}
+		c.Workers = n
+	}
 	return c, nil
 }
 
-func (c *Config) validate(opts []option) error {
+func (c Config) validate(opts []option) error {
 	if c.SrcDir == "" || c.OutDir == "" {
 		return errors.New("S3 mode is not implemented yet: pass both --src-dir and --out-dir")
 	}
@@ -104,14 +112,6 @@ func (c *Config) validate(opts []option) error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required settings: %s", strings.Join(missing, ", "))
-	}
-	c.Workers = runtime.NumCPU()
-	if c.workers != "" {
-		n, err := strconv.Atoi(c.workers)
-		if err != nil || n < 1 {
-			return fmt.Errorf("WORKERS (--workers) must be a positive integer, got %q", c.workers)
-		}
-		c.Workers = n
 	}
 	return nil
 }

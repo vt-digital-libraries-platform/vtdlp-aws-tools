@@ -5,6 +5,7 @@ package iiif
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +17,13 @@ type ItemPaths struct {
 	Prefix string
 	// ItemID is I: the folder above Access, e.g. "item7".
 	ItemID string
+}
+
+// ImageBase is page n's image base path under the output root,
+// P/tiles/I-n: unescaped, it is the image and service URI path in the
+// manifest; escaped, the info.json @id path (D15).
+func (p ItemPaths) ImageBase(n int) string {
+	return p.Prefix + "/tiles/" + p.ItemID + "-" + strconv.Itoa(n)
 }
 
 // DerivePaths ports the prefix and item-id logic of create_iiif_s3.rb

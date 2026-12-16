@@ -1,7 +1,6 @@
 // Command iiif-tiler produces IIIF Image API 2 level0 tiles, size
 // derivatives, info.json and a Presentation 2 manifest for one item's Access
-// folder. It replaces the
-// Ruby iiif_s3_docker job; see docs/README.md.
+// folder. It replaces the Ruby iiif_s3_docker job; see docs/README.md.
 package main
 
 import (
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,7 +82,7 @@ func processItem(cfg Config, log *slog.Logger) error {
 
 	pages, err := forEachPage(len(images), cfg.Workers, func(i int) (iiif.Page, error) {
 		n := i + 1
-		rel := paths.Prefix + "/tiles/" + paths.ItemID + "-" + strconv.Itoa(n)
+		rel := paths.ImageBase(n)
 		id := iiif.RubyURIEscape(cfg.DestURL + rel)
 		start := time.Now()
 		res, err := tiler.Process(filepath.Join(srcFolder, images[i]), filepath.Join(cfg.OutDir, rel), id)
