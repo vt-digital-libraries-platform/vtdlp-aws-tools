@@ -4,7 +4,7 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Scope
 
@@ -26,12 +26,18 @@
 
 ## Acceptance criteria
 
-- [ ] An integration test (build tags `vips` and `s3`) runs against a local S3-compatible endpoint (MinIO or similar, endpoint via env). It seeds the ticket-02 inputs, runs the job, and asserts:
+- [x] An integration test (build tags `vips` and `s3`) runs against a local S3-compatible endpoint (MinIO or similar, endpoint via env). It seeds the ticket-02 inputs, runs the job, and asserts:
   - the set of destination keys equals the local-mode output tree with `<out-dir>/` stripped
   - JSON objects are byte-identical to local-mode output
   - Content-Types are as specified
-- [ ] Peak temp-dir usage during a run of 3 images with `WORKERS=1` is about one image's sources and outputs, not three. Assert on the files present when each image starts.
-- [ ] A missing source prefix, a missing CSV object, or a denied PutObject exits non-zero with the bucket and key in the error.
-- [ ] Running the job twice against the same destination succeeds, and the second run overwrites.
-- [ ] No `aws` CLI is invoked anywhere.
-- [ ] An env file shaped like `env.list.example` from `iiif_s3_docker` works unchanged.
+- [x] Peak temp-dir usage during a run of 3 images with `WORKERS=1` is about one image's sources and outputs, not three. Assert on the files present when each image starts.
+- [x] A missing source prefix, a missing CSV object, or a denied PutObject exits non-zero with the bucket and key in the error.
+- [x] Running the job twice against the same destination succeeds, and the second run overwrites.
+- [x] No `aws` CLI is invoked anywhere.
+- [x] An env file shaped like `env.list.example` from `iiif_s3_docker` works unchanged.
+
+## Notes
+
+- Downloads and uploads use plain `GetObject`/`PutObject`. `feature/s3/manager` (named in D22) isn't needed: sources are streamed to disk and outputs are well under the single-PUT limit, which keeps the dependencies to `config` and `s3`.
+- The integration tests use SeaweedFS rather than MinIO, because MinIO no longer publishes its server image. `scripts/test-s3.sh` runs them.
+- Peak temp-dir usage is checked in-process (`TestTempHoldsOneImageAtATime`, tag `vips`) with local stores. The pipeline is the same in both modes.

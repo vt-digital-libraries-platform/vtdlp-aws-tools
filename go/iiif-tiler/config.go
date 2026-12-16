@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -97,17 +98,21 @@ func LoadConfig(args []string, getenv func(string) string, usageOut io.Writer) (
 	return c, nil
 }
 
+// LocalMode reports whether --src-dir and --out-dir switch S3 off (D3).
+func (c Config) LocalMode() bool { return c.SrcDir != "" }
+
 func (c Config) validate(opts []option) error {
-	if c.SrcDir == "" || c.OutDir == "" {
-		return errors.New("S3 mode is not implemented yet: pass both --src-dir and --out-dir")
+	if (c.SrcDir == "") != (c.OutDir == "") {
+		return errors.New("local mode needs both --src-dir and --out-dir")
+	}
+	required := []string{"collection-identifier", "access-dir", "dest-prefix", "dest-url", "csv-name"}
+	if !c.LocalMode() {
+		required = append(required, "src-bucket", "dest-bucket")
 	}
 	var missing []string
 	for _, o := range opts {
-		switch o.flag {
-		case "collection-identifier", "access-dir", "dest-prefix", "dest-url", "csv-name":
-			if *o.dst == "" {
-				missing = append(missing, fmt.Sprintf("%s (--%s)", o.env, o.flag))
-			}
+		if slices.Contains(required, o.flag) && *o.dst == "" {
+			missing = append(missing, fmt.Sprintf("%s (--%s)", o.env, o.flag))
 		}
 	}
 	if len(missing) > 0 {

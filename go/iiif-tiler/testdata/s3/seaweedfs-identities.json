@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "admin",
+      "credentials": [{ "accessKey": "testadmin", "secretKey": "testadmin-secret" }],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    },
+    {
+      "name": "reader",
+      "credentials": [{ "accessKey": "testreader", "secretKey": "testreader-secret" }],
+      "actions": ["Read", "List"]
+    }
+  ]
+}
