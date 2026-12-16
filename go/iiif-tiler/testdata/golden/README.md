@@ -2,7 +2,7 @@
 
 `ruby/` holds the JSON, and the JPEG paths and pixel sizes, that the production Ruby job (`wlhunter/iiif_s3_tiling:stable`: Ruby 2.6, ImageMagick 6.9.11, gem `iiif_s3` 0.1.5 with `ManifestOverride`) wrote to the pre-production image bucket when it tiled three items of the `glink` collection on 2026-11-29. Ticket 03 compares the Go output against it (design decision D6).
 
-The source images aren't committed, because they are 7–160 MB TIFFs. `fetch.sh` downloads them into `cache/` (gitignored), and tests that need them skip when the cache is missing.
+The source images aren't committed, because they are 7–160 MB TIFFs. `fetch.sh` downloads them into `cache/` (gitignored). Ticket 03's tests that need them should skip when the cache is missing.
 
 ## Sample
 
@@ -31,14 +31,13 @@ The CloudFront host in every `@id` is replaced by `https://example.cloudfront.ne
 
 ### The metadata CSV
 
-The collection's metadata CSVs have been edited since the reference run; for example, glink002121's description now says "Gretchen Link's" where the manifest says "Gretchen's". So `golden_metadata.csv` is rebuilt from the reference manifests' `label` and `description`, which are the only CSV fields the job uses, with a non-matching row first.
+The collection's metadata CSVs have been edited since the reference run; for example, glink002121's description now says "Gretchen Link's" where the manifest says "Gretchen's". So `golden_metadata.csv` is rebuilt from the reference manifests' `label` and `description`, which are the only CSV fields the job uses, with a non-matching row first. None of the sample descriptions has a leading space or is empty, so those CSV cases (ruby-reference.md §0 and §6.13) are left to ticket 03's unit tests.
 
 ## Running Go against it
 
-The cache mirrors the source bucket root, so it works as `--src-dir` directly. Put the CSV beside the item folders and run per item:
+The cache mirrors the source bucket root, so it works as `--src-dir` directly. `fetch.sh` also copies `golden_metadata.csv` beside the item folders. Run per item:
 
 ```
-cp testdata/golden/ruby/golden_metadata.csv testdata/golden/cache/src/federated/glink/
 iiif-tiler --src-dir testdata/golden/cache/src --out-dir <out> \
   --collection-identifier glink --access-dir federated/glink/glink002121/Access \
   --dest-prefix federated --dest-url https://example.cloudfront.net \
@@ -49,7 +48,7 @@ This gives `P=/federated/glink` and `I=glink002121`, the same as the production 
 
 ## Fetching
 
-From `go/iiif-tiler`, with the aws CLI logged in and ImageMagick installed:
+From `go/iiif-tiler`, with the aws CLI logged in, python3 and ImageMagick installed:
 
 ```
 cat > testdata/golden/fetch.env <<EOF
@@ -60,7 +59,7 @@ testdata/golden/fetch.sh             # sources into cache/, and rebuild ruby/
 testdata/golden/fetch.sh --sources   # sources into cache/ only
 ```
 
-`fetch.env` is gitignored. Re-running gives identical files in `ruby/`, as long as nobody re-tiles the sample items in the reference bucket. The script refuses to finish if a bucket name or the real host is left in `ruby/`.
+`fetch.env` is gitignored. Re-running gives identical files in `ruby/`, as long as nobody re-tiles the sample items in the reference bucket. `collection/top.json` is the exception: it changes whenever any glink item is re-tiled, and only matters as an example of D13. The output is built in a temp dir and checked first: if a bucket name or the real host is left in it, `ruby/` is not changed.
 
 ## Known intended differences from the Go output
 

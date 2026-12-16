@@ -33,8 +33,9 @@ func TestGoldenListingMatchesPlans(t *testing.T) {
 		t.Fatalf("no golden info.json files (err %v)", err)
 	}
 
-	planned := map[string]string{}
-	rubySize := map[string]string{}
+	// planned maps each path to its size in Go and in the golden output.
+	type sizes struct{ goSize, rubySize string }
+	planned := map[string]sizes{}
 	for _, path := range infos {
 		var info struct{ Width, Height int }
 		raw, err := os.ReadFile(path)
@@ -44,28 +45,30 @@ func TestGoldenListingMatchesPlans(t *testing.T) {
 		if err := json.Unmarshal(raw, &info); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		base, _ := filepath.Rel(goldenDir, filepath.Dir(path))
+		base, err := filepath.Rel(goldenDir, filepath.Dir(path))
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, d := range PlanDerivatives(info.Width, info.Height) {
-			planned[base+"/"+d.Path] = fmt.Sprintf("%dx%d", d.Width, d.Height)
-			rubySize[base+"/"+d.Path] = planned[base+"/"+d.Path]
+			size := dims(d.Width, d.Height)
+			planned[base+"/"+d.Path] = sizes{size, size}
 		}
 		for _, tile := range PlanTiles(info.Width, info.Height) {
-			planned[base+"/"+tile.Path()] = fmt.Sprintf("%dx%d", tile.XSize, tile.YSize)
-			rubySize[base+"/"+tile.Path()] = imageMagickFit(tile)
+			planned[base+"/"+tile.Path()] = sizes{dims(tile.XSize, tile.YSize), imageMagickFit(tile)}
 		}
 	}
 
 	var zeroSize, fitDiffs int
-	for path, dims := range listing {
+	for path, got := range listing {
 		want, ok := planned[path]
 		switch {
 		case !ok && zeroSizeTile.MatchString(path):
 			zeroSize++
 		case !ok:
 			t.Errorf("golden has %s, which is not planned", path)
-		case dims != rubySize[path]:
-			t.Errorf("%s: golden is %s, ImageMagick fit of planned %s is %s", path, dims, want, rubySize[path])
-		case dims != want:
+		case got != want.rubySize:
+			t.Errorf("%s: golden is %s, ImageMagick fit of planned %s is %s", path, got, want.goSize, want.rubySize)
+		case got != want.goSize:
 			fitDiffs++
 		}
 	}
@@ -89,8 +92,10 @@ func TestGoldenListingMatchesPlans(t *testing.T) {
 // the largest aspect-preserving fit, rounded as in PlanDerivatives.
 func imageMagickFit(tile Tile) string {
 	scale := math.Min(float64(tile.XSize)/float64(tile.W), float64(tile.YSize)/float64(tile.H))
-	return fmt.Sprintf("%dx%d", fitDim(tile.W, scale), fitDim(tile.H, scale))
+	return dims(fitDim(tile.W, scale), fitDim(tile.H, scale))
 }
+
+func dims(w, h int) string { return fmt.Sprintf("%dx%d", w, h) }
 
 func readGoldenListing(t *testing.T) map[string]string {
 	t.Helper()
