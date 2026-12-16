@@ -55,7 +55,7 @@ These were agreed before any code was written. The tickets refer to them by numb
 
 - **D20 Image engine:** libvips through `github.com/cshum/vipsgen` (CGO).
 - **D21 Base image:** a multi-stage build. The builder is `golang:<current>-trixie` and the runtime is `debian:trixie-slim`, with only the libvips runtime packages and `ca-certificates`. glibc is chosen over musl because of libvips' multi-threaded allocator behaviour. Images are multi-arch: `linux/amd64` and `linux/arm64`.
-- **D22 S3:** AWS SDK for Go v2 (`config`, `s3`, `feature/s3/manager`) with the default credential chain, which is the Batch job role. There is no awscli in the image.
+- **D22 S3:** AWS SDK for Go v2 (`config`, `s3`; plain `GetObject`/`PutObject`, so no `feature/s3/manager`, see ticket 04) with the default credential chain, which is the Batch job role. There is no awscli in the image.
 - **D23 Pipeline:** a bounded worker pool. Each worker downloads one image, generates its tiles, derivatives and `info.json`, uploads them, then deletes its local files. The manifest and satellite JSON are written last, from dimensions kept in memory. Nothing is re-read from `info.json`.
 - **D24 Concurrency:** workers default to the container's vCPU count (`runtime.NumCPU()`), and `WORKERS` overrides it. Each libvips operation runs single-threaded per worker, and the libvips operation cache is disabled.
 - **D25 Retries:** the SDK's standard retryer handles S3 calls, and the app has no retry of its own. A failed job leaves partial output, and a re-run overwrites it (D19). Transient failures are left to the Batch job definition's retry strategy.

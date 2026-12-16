@@ -261,6 +261,11 @@ func seedSmallItem(t *testing.T, s s3Server) string {
 	for _, name := range []string{"p1.png", "p2.png", "p3.png"} {
 		writePNG(t, f.source(name), 700, 500)
 	}
+	// Only direct children of Access are pages.
+	if err := os.MkdirAll(f.source("extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePNG(t, f.source("extra/p4.png"), 300, 200)
 	// "nope" has a row but no images, for the missing-prefix case.
 	f.writeCSV(t, "identifier,title\nitem001,Item one\nnope,Nope\n")
 	src := s.bucket("small-src", false)
@@ -315,11 +320,22 @@ func TestS3RerunOverwrites(t *testing.T) {
 		t.Fatalf("first run: %v\n%s", err, out)
 	}
 	first := s.objects(dest)
-	const manifest = "federated/coll/item001/manifest.json"
-	if first[manifest].data == nil {
-		t.Fatalf("no %s after the first run", manifest)
+	const (
+		manifest = "federated/coll/item001/manifest.json"
+		info     = "federated/coll/tiles/item001-1/info.json"
+		tile     = "federated/coll/tiles/item001-1/full/full/0/default.jpg"
+	)
+	if first[manifest].data == nil || first[info].data == nil {
+		t.Fatalf("no %s or %s after the first run", manifest, info)
 	}
-	s.put(dest, manifest, []byte("stale"))
+	for key := range first {
+		if strings.HasPrefix(key, "federated/coll/tiles/item001-4/") {
+			t.Fatalf("Access/extra/p4.png became page 4: %s", key)
+		}
+	}
+	for _, key := range []string{manifest, info, tile} {
+		s.put(dest, key, []byte("stale"))
+	}
 	if out, err := s.run(s3Env(src, dest), false); err != nil {
 		t.Fatalf("second run: %v\n%s", err, out)
 	}
@@ -327,8 +343,13 @@ func TestS3RerunOverwrites(t *testing.T) {
 	if len(second) != len(first) {
 		t.Errorf("%d objects after the second run, %d after the first", len(second), len(first))
 	}
-	if !bytes.Equal(second[manifest].data, first[manifest].data) {
-		t.Errorf("%s not overwritten: %q", manifest, second[manifest].data)
+	for _, key := range []string{manifest, info} {
+		if !bytes.Equal(second[key].data, first[key].data) {
+			t.Errorf("%s not overwritten: %q", key, second[key].data)
+		}
+	}
+	if second[tile].contentType != "image/jpeg" {
+		t.Errorf("%s not overwritten: Content-Type %q", tile, second[tile].contentType)
 	}
 }
 

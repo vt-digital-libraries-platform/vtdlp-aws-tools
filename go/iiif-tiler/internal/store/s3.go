@@ -41,6 +41,7 @@ type S3 struct {
 	bucket string
 }
 
+// NewS3 returns a Store on bucket.
 func NewS3(client *s3.Client, bucket string) *S3 { return &S3{client: client, bucket: bucket} }
 
 func (s *S3) URL(key string) string { return "s3://" + s.bucket + "/" + key }
@@ -74,21 +75,25 @@ func (s *S3) List(ctx context.Context, dir string) ([]string, error) {
 }
 
 func (s *S3) Fetch(ctx context.Context, key, dst string) error {
-	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
-	if err != nil {
-		return fmt.Errorf("get %s: %w", s.URL(key), err)
-	}
-	defer out.Body.Close()
-	if err := writeFrom(dst, out.Body); err != nil {
+	if err := s.fetch(ctx, key, dst); err != nil {
 		return fmt.Errorf("get %s: %w", s.URL(key), err)
 	}
 	return nil
 }
 
+func (s *S3) fetch(ctx context.Context, key, dst string) error {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	if err != nil {
+		return err
+	}
+	defer out.Body.Close()
+	return writeFrom(dst, out.Body)
+}
+
 func (s *S3) PutFile(ctx context.Context, key, src string) error {
 	f, err := os.Open(src)
 	if err != nil {
-		return err
+		return fmt.Errorf("put %s: %w", s.URL(key), err)
 	}
 	defer f.Close()
 	return s.put(ctx, key, f)

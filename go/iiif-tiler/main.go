@@ -178,7 +178,7 @@ func (j job) processPage(ctx context.Context, paths iiif.ItemPaths, n int, name 
 	os.Remove(srcFile)
 	tiled := time.Now()
 
-	if err := uploadDir(ctx, j.dst, outDir, key(base), uploadsPerWorker); err != nil {
+	if err := uploadDir(ctx, j.dst, outDir, key(base)); err != nil {
 		return iiif.Page{}, err
 	}
 	j.log.Info("tiled image", "page", n, "source", name,
@@ -191,9 +191,9 @@ func (j job) processPage(ctx context.Context, paths iiif.ItemPaths, n int, name 
 }
 
 // uploadDir puts every file under dir to prefix/<its path under dir>, up to
-// limit at a time. info.json goes last, so that, as on local disk, its
+// uploadsPerWorker at a time. info.json goes last, so that, as on local disk, its
 // presence marks a complete image.
-func uploadDir(ctx context.Context, dst store.Store, dir, prefix string, limit int) error {
+func uploadDir(ctx context.Context, dst store.Store, dir, prefix string) error {
 	var files []string
 	hasInfo := false
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
@@ -214,7 +214,7 @@ func uploadDir(ctx context.Context, dst store.Store, dir, prefix string, limit i
 	put := func(ctx context.Context, rel string) error {
 		return dst.PutFile(ctx, prefix+"/"+filepath.ToSlash(rel), filepath.Join(dir, rel))
 	}
-	if err := parallel(ctx, len(files), limit, func(ctx context.Context, i int) error {
+	if err := parallel(ctx, len(files), uploadsPerWorker, func(ctx context.Context, i int) error {
 		return put(ctx, files[i])
 	}); err != nil {
 		return err
