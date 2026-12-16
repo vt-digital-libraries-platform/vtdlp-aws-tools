@@ -66,7 +66,15 @@ func newFixture(t *testing.T) fixture {
 	if err := os.MkdirAll(filepath.Join(f.srcDir, f.accessDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	f.writeCSV(t, "identifier,title,description\nitem001,Item one,\n")
 	return f
+}
+
+func (f fixture) writeCSV(t *testing.T, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.srcDir, "coll/meta.csv"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f fixture) source(name string) string { return filepath.Join(f.srcDir, f.accessDir, name) }
@@ -84,6 +92,8 @@ var defaultEnv = []string{
 	"ACCESS_DIR=coll/item001/Access/",
 	"DEST_PREFIX=federated",
 	"DEST_URL=https://iiif.example.org",
+	"CSV_PATH=coll",
+	"CSV_NAME=meta.csv",
 }
 
 func TestLocalModeJPEG(t *testing.T) {
@@ -163,6 +173,7 @@ func TestFlagsOverrideEnvAndIDIsEscaped(t *testing.T) {
 
 func TestMissingSourceFolderFails(t *testing.T) {
 	f := newFixture(t)
+	f.writeCSV(t, "identifier\nnope\n")
 	out, err := f.run(t, defaultEnv, "--access-dir", "coll/nope/Access/")
 	if err == nil {
 		t.Fatalf("expected non-zero exit, output:\n%s", out)
