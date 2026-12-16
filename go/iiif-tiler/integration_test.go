@@ -119,7 +119,11 @@ func TestLocalModeCMYKTIFF(t *testing.T) {
 	if out, err := f.run(t, defaultEnv); err != nil {
 		t.Fatalf("run failed: %v\n%s", err, out)
 	}
-	assertImageOutput(t, filepath.Join(f.outDir, "federated/coll/tiles/item001-1"), "https://iiif.example.org/federated/coll/tiles/item001-1", 1300, 900)
+	imageDir := filepath.Join(f.outDir, "federated/coll/tiles/item001-1")
+	assertImageOutput(t, imageDir, "https://iiif.example.org/federated/coll/tiles/item001-1", 1300, 900)
+	// Saturated gradient colours fall outside the CMYK gamut, so sample only
+	// in-gamut points and allow for round-trip error.
+	assertGradientColours(t, filepath.Join(imageDir, "full/full/0/default.jpg"), 12, [2]int{40, 30}, [2]int{30, 40}, [2]int{60, 60}, [2]int{20, 90})
 }
 
 func TestLocalMode16BitTIFF(t *testing.T) {
@@ -138,7 +142,9 @@ func TestLocalMode16BitTIFF(t *testing.T) {
 	if out, err := f.run(t, defaultEnv); err != nil {
 		t.Fatalf("run failed: %v\n%s", err, out)
 	}
-	assertImageOutput(t, filepath.Join(f.outDir, "federated/coll/tiles/item001-1"), "https://iiif.example.org/federated/coll/tiles/item001-1", 1030, 515)
+	imageDir := filepath.Join(f.outDir, "federated/coll/tiles/item001-1")
+	assertImageOutput(t, imageDir, "https://iiif.example.org/federated/coll/tiles/item001-1", 1030, 515)
+	assertGradientColours(t, filepath.Join(imageDir, "full/full/0/default.jpg"), 4, [2]int{40, 30}, [2]int{100, 50}, [2]int{200, 20}, [2]int{130, 110})
 }
 
 func TestFlagsOverrideEnvAndIDIsEscaped(t *testing.T) {
@@ -177,6 +183,34 @@ func TestUndecodableImageFails(t *testing.T) {
 	}
 	if !strings.Contains(out, "image broken.jpg") || !strings.Contains(out, "decode") {
 		t.Errorf("unclear error message:\n%s", out)
+	}
+}
+
+// assertGradientColours decodes a full-size output and checks sampled pixels
+// against the sRGB gradient the fixture was built from, so a missing or wrong
+// colour conversion shows up as shifted values.
+func assertGradientColours(t *testing.T, path string, tolerance int, points ...[2]int) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := jpeg.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range points {
+		x, y := p[0], p[1]
+		r, g, b, _ := img.At(x, y).RGBA()
+		got := [3]int{int(r >> 8), int(g >> 8), int(b >> 8)}
+		want := [3]int{int(byte(x)), int(byte(y)), int(byte(x + y))}
+		for c := range 3 {
+			if d := got[c] - want[c]; d > tolerance || d < -tolerance {
+				t.Errorf("%s pixel (%d,%d) = %v, want %v ±%d", path, x, y, got, want, tolerance)
+				break
+			}
+		}
 	}
 }
 
