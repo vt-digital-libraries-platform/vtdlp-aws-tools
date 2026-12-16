@@ -25,7 +25,7 @@
 
 ## Acceptance criteria
 
-- [ ] `docker buildx build --platform linux/amd64,linux/arm64 .` succeeds.
+- [x] `docker buildx build --platform linux/amd64,linux/arm64 .` succeeds.
 - [x] The runtime image is under 150 MB uncompressed on amd64, and its size is recorded in the README.
 - [x] `docker run --rm <image> --version` prints `iiif-tiler 2.0.0`, and the startup log line includes the version.
 - [x] Inside the built image, local mode runs end to end on generated test images, with the source and out dirs mounted as volumes.
