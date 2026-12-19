@@ -1,5 +1,7 @@
 #!/bin/bash 
 
+# Optional: add RUN_ID="<id>" below to set the run id. It defaults to
+# <COLLECTION_IDENTIFIER>-<UTC timestamp>.
 JOB_QUEUE="IIIFS3JobQueue" \
 JOB_DEFINITION="IIIFS3JobDefinition" \
 AWS_REGION="us-east-1" \

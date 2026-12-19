@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import json, boto3, os, sys, shutil, re
+from datetime import datetime, timezone
 from random import randrange
 
 def get_matching_s3_keys(bucket, prefix="", suffix=""):
@@ -36,6 +37,7 @@ def get_matching_s3_keys(bucket, prefix="", suffix=""):
 
 
 def generate_json(
+    runId,
     jobName,
     jobQueue,
     jobDefinition,
@@ -50,6 +52,7 @@ def generate_json(
     csvName,
 ):
     return {
+        "runId": runId,
         "jobName": jobName,
         "jobQueue": jobQueue,
         "jobDefinition": jobDefinition,
@@ -82,6 +85,13 @@ env["destUrl"] = os.getenv("DEST_URL")
 env["csvPath"] = os.getenv("CSV_PATH")
 env["csvName"] = os.getenv("CSV_NAME")
 
+# One id shared by every job file of this run, so the Batch jobs they start can
+# be found and timed together (the Lambda tags each job with it as "run-id").
+# Set RUN_ID to reuse an id on purpose.
+runId = os.getenv("RUN_ID") or "{}-{}".format(
+    env["collectionIdentifier"], datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+)
+
 
 # Define path
 collectionPath = os.path.join(env["srcPrefix"], env["collectionIdentifier"])
@@ -102,7 +112,7 @@ csvFileNoExt = os.path.splitext(csvFile)[0]
 accessFolders = []
 
 # Generate jobs for each item directory in collection
-print("Generating jobs for " + csvFileWPath)
+print("Generating jobs for " + csvFileWPath + " with run id " + runId)
 for j in get_matching_s3_keys(env["awsSrcBucket"], os.path.join(collectionPath)):
     # Check if S3 object has "Access" in it
     position = j.find("/Access/")
@@ -117,6 +127,7 @@ for j in get_matching_s3_keys(env["awsSrcBucket"], os.path.join(collectionPath))
         with open(jsonStore + "/" + jobName + ".json", "w") as json_file:
             json.dump(
                 generate_json(
+                    runId,
                     jobName,
                     env["jobQueue"],
                     env["jobDefinition"],
